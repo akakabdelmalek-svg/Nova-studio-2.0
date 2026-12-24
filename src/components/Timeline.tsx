@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronFirst,
   ChevronLast,
@@ -127,6 +127,124 @@ export const Timeline: React.FC<TimelineProps> = ({
     mode: 'trim-left' | 'trim-right';
     duration: number;
   } | null>(null);
+
+  const TIMELINE_HEIGHT_KEY = 'nova_studio_timeline_height_px';
+  const MIN_TIMELINE_HEIGHT = 96;
+
+  const [viewportH, setViewportH] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerHeight : 800
+  );
+  const [customHeightPx, setCustomHeightPx] = useState<number | null>(() => {
+    try {
+      const raw = window.localStorage.getItem(TIMELINE_HEIGHT_KEY);
+      if (!raw) return null;
+      const parsed = Number(raw);
+      return Number.isFinite(parsed) && parsed >= MIN_TIMELINE_HEIGHT ? parsed : null;
+    } catch {
+      return null;
+    }
+  });
+  const [isResizingHeight, setIsResizingHeight] = useState(false);
+
+  useEffect(() => {
+    const onResize = () => setViewportH(window.innerHeight);
+    window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
+    };
+  }, []);
+
+  const maxTimelineHeight = Math.max(160, Math.floor(viewportH * 0.68));
+  const clampedCustomHeight =
+    customHeightPx !== null
+      ? Math.max(MIN_TIMELINE_HEIGHT, Math.min(maxTimelineHeight, Math.round(customHeightPx)))
+      : null;
+
+  const persistTimelineHeight = (h: number | null) => {
+    try {
+      if (h === null) {
+        window.localStorage.removeItem(TIMELINE_HEIGHT_KEY);
+      } else {
+        window.localStorage.setItem(TIMELINE_HEIGHT_KEY, String(Math.round(h)));
+      }
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const timelineSectionRef = useRef<HTMLElement>(null);
+
+  const startResizeHeight = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startY = e.clientY;
+    const startHeight =
+      timelineSectionRef.current?.getBoundingClientRect().height ??
+      clampedCustomHeight ??
+      180;
+    let latestHeight = Math.max(
+      MIN_TIMELINE_HEIGHT,
+      Math.min(maxTimelineHeight, Math.round(startHeight))
+    );
+
+    setIsResizingHeight(true);
+    setCustomHeightPx(latestHeight);
+    const prevCursor = document.body.style.cursor;
+    document.body.style.cursor = 'ns-resize';
+
+    const handleTarget = e.currentTarget;
+    handleTarget.setPointerCapture?.(e.pointerId);
+
+    const onMove = (ev: PointerEvent) => {
+      const dy = startY - ev.clientY;
+      const maxNow = Math.max(160, Math.floor(window.innerHeight * 0.68));
+      latestHeight = Math.max(
+        MIN_TIMELINE_HEIGHT,
+        Math.min(maxNow, Math.round(startHeight + dy))
+      );
+      setCustomHeightPx(latestHeight);
+    };
+
+    const onUp = () => {
+      setIsResizingHeight(false);
+      document.body.style.cursor = prevCursor;
+      persistTimelineHeight(latestHeight);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const resetTimelineHeight = () => {
+    setCustomHeightPx(null);
+    persistTimelineHeight(null);
+  };
+
+  const handleResizeKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const base =
+      clampedCustomHeight ??
+      Math.round(timelineSectionRef.current?.getBoundingClientRect().height ?? 180);
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      const next = Math.min(maxTimelineHeight, base + 16);
+      setCustomHeightPx(next);
+      persistTimelineHeight(next);
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      const next = Math.max(MIN_TIMELINE_HEIGHT, base - 16);
+      setCustomHeightPx(next);
+      persistTimelineHeight(next);
+    } else if (e.key === 'Home' || e.key === 'Enter') {
+      e.preventDefault();
+      resetTimelineHeight();
+    }
+  };
 
   const openDirectImport = (target: 'auto' | 'video' | 'overlay' | 'audio') => {
     directTargetRef.current = target;
@@ -283,7 +401,43 @@ export const Timeline: React.FC<TimelineProps> = ({
   };
 
   return (
-    <section className="h-[clamp(124px,32dvh,208px)] lg:h-[clamp(220px,32dvh,296px)] shrink-0 bg-[#11141B] border-t border-white/8 flex flex-col min-h-0 select-none">
+    <section
+      ref={timelineSectionRef}
+      style={clampedCustomHeight !== null ? { height: `${clampedCustomHeight}px` } : undefined}
+      className={`relative shrink-0 bg-[#11141B] border-t border-white/8 flex flex-col min-h-0 select-none ${
+        clampedCustomHeight === null
+          ? 'h-[clamp(124px,32dvh,208px)] lg:h-[clamp(220px,32dvh,296px)]'
+          : ''
+      }`}
+    >
+      {/* Top Drag Handle to Adjust Timeline Height (Double-click to Reset) */}
+      <div
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Resize timeline height (double-click to reset)"
+        tabIndex={0}
+        onPointerDown={startResizeHeight}
+        onDoubleClick={resetTimelineHeight}
+        onKeyDown={handleResizeKeyDown}
+        title="Drag up or down to resize timeline (double-click to reset)"
+        className={`group relative h-3 sm:h-2.5 shrink-0 flex items-center justify-center cursor-ns-resize touch-none bg-[#0E1117] border-b border-white/[0.06] transition-colors ${
+          isResizingHeight ? 'bg-amber-500/20' : 'hover:bg-amber-500/12'
+        }`}
+      >
+        <span
+          className={`h-1 rounded-full transition-all pointer-events-none ${
+            isResizingHeight
+              ? 'w-14 bg-amber-400'
+              : 'w-10 bg-slate-400/55 group-hover:w-12 group-hover:bg-amber-400'
+          }`}
+        />
+        {isResizingHeight && clampedCustomHeight !== null && (
+          <span className="pointer-events-none absolute -top-6 left-1/2 -translate-x-1/2 z-40 rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold font-mono-tabular text-[#0B0D11] shadow-md whitespace-nowrap">
+            {clampedCustomHeight}px
+          </span>
+        )}
+      </div>
+
       {/* Hidden Direct Multi-Media Importer */}
       <input
         ref={directImportRef}
