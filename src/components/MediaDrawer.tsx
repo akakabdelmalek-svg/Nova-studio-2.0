@@ -14,6 +14,7 @@ import {
   Sliders,
   Sparkles,
   Square,
+  Trash2,
   Type,
   Upload,
   Wand2,
@@ -23,6 +24,7 @@ import {
   AudioGenre,
   AudioMood,
   CustomFontRecord,
+  CustomTextFormatRecord,
   EffectCategory,
   FilterPresetId,
   MediaAsset,
@@ -41,6 +43,7 @@ import {
   TRANSITION_PRESETS,
   formatTimecode,
 } from '../utils/defaults';
+import { buildCanvasFontCss } from '../utils/fonts';
 import { EffectPreviewCanvas, TransitionPreviewCanvas } from './EffectTransitionPreview';
 
 export type DrawerTab =
@@ -77,6 +80,8 @@ interface MediaDrawerProps {
   onApplyTransition: (type: TransitionType) => void;
   customFonts?: CustomFontRecord[];
   onImportFonts?: (files: FileList) => void;
+  customTextFormats?: CustomTextFormatRecord[];
+  onDeleteCustomTextFormat?: (formatId: string) => void;
   controlledTab?: DrawerTab;
   onTabChange?: (tab: DrawerTab) => void;
   className?: string;
@@ -159,6 +164,8 @@ export const MediaDrawer: React.FC<MediaDrawerProps> = ({
   onApplyTransition,
   customFonts = [],
   onImportFonts,
+  customTextFormats = [],
+  onDeleteCustomTextFormat,
   controlledTab,
   onTabChange,
   className,
@@ -775,6 +782,82 @@ export const MediaDrawer: React.FC<MediaDrawerProps> = ({
                 </button>
               </div>
             )}
+            {customTextFormats.length > 0 && (
+              <div className="space-y-1.5 pt-1">
+                <div className="flex items-center justify-between px-0.5">
+                  <span className="text-[11px] font-semibold text-amber-400 uppercase tracking-wide">
+                    My Text Formats
+                  </span>
+                  <span className="text-[10px] text-slate-400 font-mono-tabular">
+                    {customTextFormats.length}
+                  </span>
+                </div>
+                {customTextFormats.map((fmt) => {
+                  const hex = fmt.style.bgColor.replace('#', '');
+                  const r = parseInt(hex.slice(0, 2) || '0', 16) || 0;
+                  const g = parseInt(hex.slice(2, 4) || '0', 16) || 0;
+                  const b = parseInt(hex.slice(4, 6) || '0', 16) || 0;
+                  const bgCss = `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, fmt.style.bgOpacity))})`;
+                  return (
+                    <div
+                      key={fmt.id}
+                      className="flex items-center gap-1.5 p-2.5 rounded-md bg-[#161A23] hover:bg-[#1D222E] border border-amber-500/25 hover:border-amber-500/60 transition-colors group"
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onAddTextClip({
+                            label: fmt.name,
+                            style: {
+                              ...fmt.style,
+                              content: fmt.sampleText || fmt.name,
+                            },
+                          })
+                        }
+                        className="flex-1 min-w-0 text-left cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between mb-1 gap-2">
+                          <span className="text-xs font-semibold text-slate-200 truncate">
+                            {fmt.name}
+                          </span>
+                          <Plus className="w-3.5 h-3.5 text-slate-400 group-hover:text-amber-400 shrink-0" />
+                        </div>
+                        <div className="rounded px-1.5 py-0.5 bg-[#0B0D11]/80 inline-flex max-w-full overflow-hidden">
+                          <span
+                            className="text-sm truncate px-1.5 py-0.5 rounded-sm leading-tight"
+                            style={{
+                              fontFamily: buildCanvasFontCss(fmt.style.fontFamily),
+                              fontWeight: fmt.style.fontWeight,
+                              color: fmt.style.color,
+                              backgroundColor: bgCss,
+                              letterSpacing: `${Math.min(4, fmt.style.letterSpacing * 0.4)}px`,
+                              WebkitTextStroke:
+                                fmt.style.strokeWidth > 0
+                                  ? `${Math.min(2, fmt.style.strokeWidth * 0.35)}px ${fmt.style.strokeColor}`
+                                  : undefined,
+                            }}
+                          >
+                            {fmt.sampleText || fmt.name}
+                          </span>
+                        </div>
+                      </button>
+                      {onDeleteCustomTextFormat && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteCustomTextFormat(fmt.id)}
+                          title={`Delete "${fmt.name}"`}
+                          aria-label={`Delete ${fmt.name}`}
+                          className="p-1.5 rounded text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
             {TEXT_PRESETS.map((preset) => (
               <button
                 key={preset.id}

@@ -18,6 +18,7 @@ import { OfflineIndicator } from './components/PWAInstallButton';
 import {
   AspectRatio,
   CustomFontRecord,
+  CustomTextFormatRecord,
   ExportedVideoRecord,
   FilterPresetId,
   MediaAsset,
@@ -58,13 +59,16 @@ import {
   createBlankProject,
   createStarterProject,
   deleteCustomFontFromDB,
+  deleteCustomTextFormatFromDB,
   deleteExportedVideoFromDB,
   deleteProjectFromDB,
   listCustomFontsFromDB,
+  listCustomTextFormatsFromDB,
   listExportedVideosFromDB,
   listProjectsFromDB,
   loadAllMediaBlobsFromDB,
   saveCustomFontToDB,
+  saveCustomTextFormatToDB,
   saveExportedVideoToDB,
   saveMediaBlobToDB,
   saveProjectToDB,
@@ -83,6 +87,7 @@ export default function App() {
   const [activeView, setActiveView] = useState<'home' | 'editor'>('home');
   const [assets, setAssets] = useState<MediaAsset[]>(() => getBuiltInAssets());
   const [customFonts, setCustomFonts] = useState<CustomFontRecord[]>([]);
+  const [customTextFormats, setCustomTextFormats] = useState<CustomTextFormatRecord[]>([]);
   const [project, setProject] = useState<ProjectState>(() => createStarterProject());
   const [savedProjects, setSavedProjects] = useState<ProjectState[]>([]);
   const [exportedVideos, setExportedVideos] = useState<ExportedVideoRecord[]>([]);
@@ -180,17 +185,22 @@ export default function App() {
     let active = true;
     (async () => {
       try {
-        const [blobs, projs, exportsList, storedFonts] = await Promise.all([
+        const [blobs, projs, exportsList, storedFonts, storedFormats] = await Promise.all([
           loadAllMediaBlobsFromDB(),
           listProjectsFromDB(),
           listExportedVideosFromDB(),
           listCustomFontsFromDB(),
+          listCustomTextFormatsFromDB(),
         ]);
         if (!active) return;
 
         if (storedFonts.length > 0) {
           await Promise.all(storedFonts.map((f) => loadCustomFontFace(f)));
           if (active) setCustomFonts(storedFonts);
+        }
+
+        if (storedFormats.length > 0) {
+          setCustomTextFormats(storedFormats);
         }
 
         if (exportsList.length > 0) {
@@ -488,6 +498,25 @@ export default function App() {
   const handleDeleteCustomFont = useCallback(async (fontId: string) => {
     await deleteCustomFontFromDB(fontId).catch(() => {});
     setCustomFonts((prev) => prev.filter((f) => f.id !== fontId));
+  }, []);
+
+  const handleSaveCustomTextFormat = useCallback(async (name: string, style: TextStyle) => {
+    const cleanName = name.trim() || 'Custom Format';
+    const { content, ...formatStyle } = style;
+    const record: CustomTextFormatRecord = {
+      id: uid('tfmt'),
+      name: cleanName,
+      style: { ...formatStyle },
+      sampleText: content.trim().slice(0, 60) || undefined,
+      createdAt: Date.now(),
+    };
+    await saveCustomTextFormatToDB(record).catch(() => {});
+    setCustomTextFormats((prev) => [record, ...prev]);
+  }, []);
+
+  const handleDeleteCustomTextFormat = useCallback(async (formatId: string) => {
+    await deleteCustomTextFormatFromDB(formatId).catch(() => {});
+    setCustomTextFormats((prev) => prev.filter((f) => f.id !== formatId));
   }, []);
 
   const handleImportRecordedAudio = useCallback(
@@ -2028,6 +2057,8 @@ export default function App() {
                 onApplyTransition={handleApplyTransition}
                 customFonts={customFonts}
                 onImportFonts={handleImportFonts}
+                customTextFormats={customTextFormats}
+                onDeleteCustomTextFormat={(id) => void handleDeleteCustomTextFormat(id)}
               />
             ) : (
               <InspectorPanel
@@ -2041,10 +2072,13 @@ export default function App() {
                 aiStatusMessage={aiStatusMessage}
                 isPickingTrackTarget={Boolean(pickingTrackClipId)}
                 customFonts={customFonts}
+                customTextFormats={customTextFormats}
                 autoFocusTextToken={autoFocusTextToken}
                 onSeek={handleSeek}
                 onImportFonts={handleImportFonts}
                 onDeleteCustomFont={(id) => void handleDeleteCustomFont(id)}
+                onSaveCustomTextFormat={(name, style) => void handleSaveCustomTextFormat(name, style)}
+                onDeleteCustomTextFormat={(id) => void handleDeleteCustomTextFormat(id)}
                 onUpdateProject={(patch) => commitProjectChange((p) => ({ ...p, ...patch }))}
                 onUpdateClip={handleUpdateClip}
                 onSplitClip={(id) => handleSplitClip(id)}
@@ -2102,6 +2136,8 @@ export default function App() {
               onApplyTransition={handleApplyTransition}
               customFonts={customFonts}
               onImportFonts={handleImportFonts}
+              customTextFormats={customTextFormats}
+              onDeleteCustomTextFormat={(id) => void handleDeleteCustomTextFormat(id)}
             />
           ) : (
             <InspectorPanel
@@ -2115,10 +2151,13 @@ export default function App() {
               aiStatusMessage={aiStatusMessage}
               isPickingTrackTarget={Boolean(pickingTrackClipId)}
               customFonts={customFonts}
+              customTextFormats={customTextFormats}
               autoFocusTextToken={autoFocusTextToken}
               onSeek={handleSeek}
               onImportFonts={handleImportFonts}
               onDeleteCustomFont={(id) => void handleDeleteCustomFont(id)}
+              onSaveCustomTextFormat={(name, style) => void handleSaveCustomTextFormat(name, style)}
+              onDeleteCustomTextFormat={(id) => void handleDeleteCustomTextFormat(id)}
               onUpdateProject={(patch) => commitProjectChange((p) => ({ ...p, ...patch }))}
               onUpdateClip={handleUpdateClip}
               onSplitClip={(id) => handleSplitClip(id)}

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Captions,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -19,6 +20,7 @@ import {
   Minimize2,
   Plus,
   RotateCcw,
+  Save,
   Scissors,
   Search,
   Sparkles,
@@ -30,10 +32,12 @@ import {
   AnimationPreset,
   AspectRatio,
   CustomFontRecord,
+  CustomTextFormatRecord,
   KeyframeEasing,
   MediaFitMode,
   OverallAnimationPreset,
   ProjectState,
+  TextStyle,
   TimelineClip,
   TransformKeyframe,
   TransitionType,
@@ -72,10 +76,13 @@ interface InspectorPanelProps {
   aiStatusMessage: { type: 'info' | 'error'; text: string } | null;
   isPickingTrackTarget: boolean;
   customFonts?: CustomFontRecord[];
+  customTextFormats?: CustomTextFormatRecord[];
   autoFocusTextToken?: number;
   onSeek: (time: number) => void;
   onImportFonts?: (files: FileList) => void;
   onDeleteCustomFont?: (fontId: string) => void;
+  onSaveCustomTextFormat?: (name: string, style: TextStyle) => void;
+  onDeleteCustomTextFormat?: (formatId: string) => void;
   onUpdateProject: (patch: Partial<ProjectState>) => void;
   onUpdateClip: (clipId: string, updater: (clip: TimelineClip) => TimelineClip) => void;
   onSplitClip: (clipId: string) => void;
@@ -128,10 +135,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   aiStatusMessage,
   isPickingTrackTarget,
   customFonts = [],
+  customTextFormats = [],
   autoFocusTextToken = 0,
   onSeek,
   onImportFonts,
   onDeleteCustomFont,
+  onSaveCustomTextFormat,
+  onDeleteCustomTextFormat,
   onUpdateProject,
   onUpdateClip,
   onSplitClip,
@@ -147,6 +157,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const [fontPickerOpen, setFontPickerOpen] = useState(false);
   const [fontSearch, setFontSearch] = useState('');
   const [fontCategory, setFontCategory] = useState<FontCategory>('All');
+  const [formatNameInput, setFormatNameInput] = useState('');
+  const [formatSavedFlash, setFormatSavedFlash] = useState(false);
   const [defaultEasing, setDefaultEasing] = useState<KeyframeEasing>('easeInOut');
   const [scaleLinked, setScaleLinked] = useState(true);
   const [panZoomSide, setPanZoomSide] = useState<'start' | 'end'>('start');
@@ -1971,6 +1983,137 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 }))
               }
             />
+
+            {/* Saved Custom Text Formats */}
+            {onSaveCustomTextFormat && (
+              <div className="pt-3 border-t border-white/8 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-200">
+                    Saved Text Formats
+                  </span>
+                  <span className="text-[10px] text-slate-400 font-mono-tabular">
+                    {customTextFormats.length} saved
+                  </span>
+                </div>
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!selectedClip.text) return;
+                    const trimmed = formatNameInput.trim();
+                    const finalName =
+                      trimmed || `Format ${customTextFormats.length + 1}`;
+                    onSaveCustomTextFormat(finalName, selectedClip.text);
+                    setFormatNameInput('');
+                    setFormatSavedFlash(true);
+                    window.setTimeout(() => setFormatSavedFlash(false), 1500);
+                  }}
+                  className="flex items-center gap-1.5"
+                >
+                  <input
+                    type="text"
+                    value={formatNameInput}
+                    onChange={(e) => setFormatNameInput(e.target.value)}
+                    placeholder="Name this style (e.g. Neon Title)..."
+                    className="flex-1 min-w-0 px-2 py-1.5 rounded bg-[#0B0D11] border border-white/10 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+                  />
+                  <button
+                    type="submit"
+                    className="px-2.5 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-[#0B0D11] text-[11px] font-semibold flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+                  >
+                    {formatSavedFlash ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Saved</span>
+                      </>
+                    ) : (
+                      <>
+                        <Save className="w-3.5 h-3.5" />
+                        <span>Save</span>
+                      </>
+                    )}
+                  </button>
+                </form>
+
+                {customTextFormats.length === 0 ? (
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    Save your current font, colors, outline, backdrop, spacing, and alignment to reuse anywhere with one tap.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5 max-h-52 overflow-y-auto pr-0.5">
+                    {customTextFormats.map((fmt) => {
+                      const hex = fmt.style.bgColor.replace('#', '');
+                      const r = parseInt(hex.slice(0, 2) || '0', 16) || 0;
+                      const g = parseInt(hex.slice(2, 4) || '0', 16) || 0;
+                      const b = parseInt(hex.slice(4, 6) || '0', 16) || 0;
+                      const bgCss = `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, fmt.style.bgOpacity))})`;
+                      return (
+                        <div
+                          key={fmt.id}
+                          className="flex items-center gap-1.5 p-2 rounded-md bg-[#161A23] hover:bg-[#1D222E] border border-white/8 hover:border-amber-500/45 transition-colors"
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateClip(selectedClip.id, (c) => ({
+                                ...c,
+                                text: c.text
+                                  ? {
+                                      ...fmt.style,
+                                      content: c.text.content,
+                                    }
+                                  : undefined,
+                              }))
+                            }
+                            title={`Apply "${fmt.name}" to current text`}
+                            className="flex-1 min-w-0 text-left cursor-pointer space-y-1"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] font-semibold text-slate-100 truncate">
+                                {fmt.name}
+                              </span>
+                              <span className="text-[9px] text-slate-400 truncate shrink-0">
+                                {fmt.style.fontFamily}
+                              </span>
+                            </div>
+                            <div className="rounded px-2 py-0.5 bg-[#0B0D11]/80 inline-flex max-w-full overflow-hidden">
+                              <span
+                                className="text-xs truncate px-1.5 py-0.5 rounded-sm leading-tight"
+                                style={{
+                                  fontFamily: buildCanvasFontCss(fmt.style.fontFamily),
+                                  fontWeight: fmt.style.fontWeight,
+                                  color: fmt.style.color,
+                                  backgroundColor: bgCss,
+                                  letterSpacing: `${Math.min(4, fmt.style.letterSpacing * 0.4)}px`,
+                                  WebkitTextStroke:
+                                    fmt.style.strokeWidth > 0
+                                      ? `${Math.min(2, fmt.style.strokeWidth * 0.35)}px ${fmt.style.strokeColor}`
+                                      : undefined,
+                                }}
+                              >
+                                {fmt.sampleText || selectedClip.text?.content || 'Sample Text'}
+                              </span>
+                            </div>
+                          </button>
+
+                          {onDeleteCustomTextFormat && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteCustomTextFormat(fmt.id)}
+                              title={`Delete "${fmt.name}"`}
+                              aria-label={`Delete ${fmt.name}`}
+                              className="p-1.5 rounded text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
 

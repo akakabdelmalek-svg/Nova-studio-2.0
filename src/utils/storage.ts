@@ -1,4 +1,10 @@
-import { AspectRatio, CustomFontRecord, ExportedVideoRecord, ProjectState } from '../types/studio';
+import {
+  AspectRatio,
+  CustomFontRecord,
+  CustomTextFormatRecord,
+  ExportedVideoRecord,
+  ProjectState,
+} from '../types/studio';
 import {
   createDefaultChromaKey,
   createDefaultColor,
@@ -7,11 +13,12 @@ import {
 } from './defaults';
 
 const DB_NAME = 'nova_studio_db';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const STORE_PROJECTS = 'projects';
 const STORE_BLOBS = 'mediaBlobs';
 const STORE_EXPORTED_VIDEOS = 'exportedVideos';
 const STORE_CUSTOM_FONTS = 'customFonts';
+const STORE_TEXT_FORMATS = 'customTextFormats';
 
 export interface StoredMediaBlob {
   id: string;
@@ -36,6 +43,9 @@ function openDB(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_CUSTOM_FONTS)) {
         db.createObjectStore(STORE_CUSTOM_FONTS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_TEXT_FORMATS)) {
+        db.createObjectStore(STORE_TEXT_FORMATS, { keyPath: 'id' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -157,6 +167,39 @@ export async function deleteCustomFontFromDB(id: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_CUSTOM_FONTS, 'readwrite');
     tx.objectStore(STORE_CUSTOM_FONTS).delete(id);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function saveCustomTextFormatToDB(format: CustomTextFormatRecord): Promise<void> {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_TEXT_FORMATS, 'readwrite');
+    tx.objectStore(STORE_TEXT_FORMATS).put(format);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function listCustomTextFormatsFromDB(): Promise<CustomTextFormatRecord[]> {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_TEXT_FORMATS, 'readonly');
+    const req = tx.objectStore(STORE_TEXT_FORMATS).getAll();
+    req.onsuccess = () => {
+      const list = (req.result as CustomTextFormatRecord[]).sort((a, b) => b.createdAt - a.createdAt);
+      resolve(list);
+    };
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function deleteCustomTextFormatFromDB(id: string): Promise<void> {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_TEXT_FORMATS, 'readwrite');
+    tx.objectStore(STORE_TEXT_FORMATS).delete(id);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });

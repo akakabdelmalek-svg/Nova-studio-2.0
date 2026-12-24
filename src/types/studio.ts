@@ -245,6 +245,14 @@ export interface CustomFontRecord {
   createdAt: number;
 }
 
+export interface CustomTextFormatRecord {
+  id: string;
+  name: string;
+  style: Omit<TextStyle, 'content'>;
+  sampleText?: string;
+  createdAt: number;
+}
+
 export interface ClipColor {
   preset: FilterPresetId;
   brightness: number;
