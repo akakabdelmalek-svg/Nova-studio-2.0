@@ -141,6 +141,9 @@ export const Timeline: React.FC<TimelineProps> = ({
   const [viewportH, setViewportH] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerHeight : 800
   );
+  const [isPortraitMobile, setIsPortraitMobile] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false
+  );
   const [customHeightPx, setCustomHeightPx] = useState<number | null>(() => {
     try {
       const raw = window.localStorage.getItem(TIMELINE_HEIGHT_KEY);
@@ -154,7 +157,11 @@ export const Timeline: React.FC<TimelineProps> = ({
   const [isResizingHeight, setIsResizingHeight] = useState(false);
 
   useEffect(() => {
-    const onResize = () => setViewportH(window.innerHeight);
+    const onResize = () => {
+      setViewportH(window.innerHeight);
+      setIsPortraitMobile(window.innerWidth < 640);
+    };
+    onResize();
     window.addEventListener('resize', onResize);
     window.addEventListener('orientationchange', onResize);
     return () => {
@@ -163,7 +170,10 @@ export const Timeline: React.FC<TimelineProps> = ({
     };
   }, []);
 
-  const maxTimelineHeight = Math.max(160, Math.floor(viewportH * 0.68));
+  const maxTimelineHeight = Math.max(
+    120,
+    Math.min(Math.floor(viewportH * 0.6), Math.max(120, viewportH - 180))
+  );
   const clampedCustomHeight =
     customHeightPx !== null
       ? Math.max(MIN_TIMELINE_HEIGHT, Math.min(maxTimelineHeight, Math.round(customHeightPx)))
@@ -521,11 +531,11 @@ export const Timeline: React.FC<TimelineProps> = ({
   return (
     <section
       ref={timelineSectionRef}
-      style={clampedCustomHeight !== null ? { height: `${clampedCustomHeight}px` } : undefined}
-      className={`relative shrink-0 bg-[#11141B] border-t border-white/8 flex flex-col min-h-0 select-none ${
+      style={!isPortraitMobile && clampedCustomHeight !== null ? { height: `${clampedCustomHeight}px` } : undefined}
+      className={`relative w-full max-w-full min-w-0 overflow-hidden bg-[#11141B] border-t border-white/8 flex flex-col min-h-0 flex-1 select-none ${
         clampedCustomHeight === null
-          ? 'h-[clamp(124px,32dvh,208px)] lg:h-[clamp(220px,32dvh,296px)]'
-          : ''
+          ? 'sm:flex-none sm:shrink-0 sm:h-[clamp(144px,29dvh,228px)] lg:h-[clamp(176px,30dvh,268px)]'
+          : 'sm:flex-none sm:shrink-0'
       }`}
     >
       {/* Top Drag Handle to Adjust Timeline Height (Double-click to Reset) */}
@@ -538,7 +548,7 @@ export const Timeline: React.FC<TimelineProps> = ({
         onDoubleClick={resetTimelineHeight}
         onKeyDown={handleResizeKeyDown}
         title="Drag up or down to resize timeline (double-click to reset)"
-        className={`group relative h-3 sm:h-2.5 shrink-0 flex items-center justify-center cursor-ns-resize touch-none bg-[#0E1117] border-b border-white/[0.06] transition-colors ${
+        className={`hidden sm:flex group relative h-3 sm:h-2.5 shrink-0 items-center justify-center cursor-ns-resize touch-none bg-[#0E1117] border-b border-white/[0.06] transition-colors ${
           isResizingHeight ? 'bg-amber-500/20' : 'hover:bg-amber-500/12'
         }`}
       >
@@ -571,24 +581,89 @@ export const Timeline: React.FC<TimelineProps> = ({
         }}
       />
 
-      {/* Unified Transport + Timeline Action Toolbar */}
-      <div className="h-11 sm:h-11 lg:h-10 px-2 sm:px-3 lg:px-4 border-b border-white/8 bg-[#0E1117] flex items-center justify-between gap-2 sm:gap-3 shrink-0 overflow-x-auto no-scrollbar">
-        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-          {onTogglePlay && (
-            <div className="flex lg:hidden items-center gap-1 text-[11px] font-mono-tabular pr-1 shrink-0">
-              <span className="text-amber-400 font-semibold">{formatTimecode(playheadTime)}</span>
-              <span className="text-slate-500">/</span>
-              <span className="text-slate-400">{formatTimecode(totalDuration)}</span>
-            </div>
-          )}
+      {/* Desktop / Tablet / Landscape: Single Compact 48px Playback & Action Toolbar */}
+      <div className="hidden sm:flex h-12 px-2.5 lg:px-3.5 border-b border-white/8 bg-[#0E1117] items-center gap-2 lg:gap-3 shrink-0 min-w-0 overflow-hidden">
+        {/* Non-scrolling Primary Playback Cluster (always visible & centered) */}
+        <div className="flex items-center gap-1 lg:gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 text-[11px] lg:text-xs font-mono-tabular whitespace-nowrap pr-1">
+            <span className="text-amber-400 font-semibold">{formatTimecode(playheadTime)}</span>
+            <span className="text-slate-500">/</span>
+            <span className="text-slate-400">{formatTimecode(totalDuration)}</span>
+          </div>
 
+          {onTogglePlay && (
+            <>
+              <span className="h-4 w-px bg-white/10 mx-0.5" aria-hidden="true" />
+              <div className="flex items-center gap-0.5 lg:gap-1">
+                <button
+                  type="button"
+                  onClick={() => onSeek(0)}
+                  title="Jump to Start (Home)"
+                  aria-label="Jump to Start"
+                  className="p-1.5 rounded text-slate-300 hover:text-white hover:bg-white/8 cursor-pointer"
+                >
+                  <ChevronFirst className="w-4 h-4" />
+                </button>
+                {onStepFrame && (
+                  <button
+                    type="button"
+                    onClick={() => onStepFrame(-1)}
+                    title="Step Back 1 Frame (Left Arrow)"
+                    aria-label="Step Back"
+                    className="p-1.5 rounded text-slate-300 hover:text-white hover:bg-white/8 cursor-pointer"
+                  >
+                    <SkipBack className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onTogglePlay}
+                  title="Play / Pause (Space)"
+                  aria-label={isPlaying ? 'Pause' : 'Play'}
+                  className="w-8 h-8 rounded-full bg-amber-500 hover:bg-amber-400 text-[#0B0D11] flex items-center justify-center cursor-pointer mx-0.5 shadow-sm transition-colors"
+                >
+                  {isPlaying ? (
+                    <Pause className="w-3.5 h-3.5 fill-current" />
+                  ) : (
+                    <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                  )}
+                </button>
+                {onStepFrame && (
+                  <button
+                    type="button"
+                    onClick={() => onStepFrame(1)}
+                    title="Step Forward 1 Frame (Right Arrow)"
+                    aria-label="Step Forward"
+                    className="p-1.5 rounded text-slate-300 hover:text-white hover:bg-white/8 cursor-pointer"
+                  >
+                    <SkipForward className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onSeek(totalDuration)}
+                  title="Jump to End (End)"
+                  aria-label="Jump to End"
+                  className="p-1.5 rounded text-slate-300 hover:text-white hover:bg-white/8 cursor-pointer"
+                >
+                  <ChevronLast className="w-4 h-4" />
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+
+        <span className="h-5 w-px bg-white/10 shrink-0" aria-hidden="true" />
+
+        {/* Internally Scrollable Secondary Editing Controls */}
+        <div className="flex-1 min-w-0 flex items-center justify-start xl:justify-end gap-1 lg:gap-1.5 overflow-x-auto no-scrollbar py-0">
           {onToggleSidebar && (
             <button
               type="button"
               onClick={onToggleSidebar}
               title={sidebarCollapsed ? 'Show track labels sidebar' : 'Hide track labels sidebar'}
               aria-label={sidebarCollapsed ? 'Show track labels sidebar' : 'Hide track labels sidebar'}
-              className={`min-h-[32px] min-w-[32px] px-1.5 rounded text-xs font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+              className={`h-8 w-8 shrink-0 rounded text-xs font-medium flex items-center justify-center cursor-pointer ${
                 sidebarCollapsed
                   ? 'bg-amber-500/15 text-amber-400'
                   : 'text-slate-300 hover:text-white hover:bg-white/8'
@@ -607,77 +682,18 @@ export const Timeline: React.FC<TimelineProps> = ({
               type="button"
               onClick={() => openDirectImport('auto')}
               title="Import multiple photos, videos, or audio directly to timeline"
-              className="min-h-[32px] px-2 sm:px-2.5 py-1 rounded text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-[#0B0D11] flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              className="h-8 px-2.5 shrink-0 rounded text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-[#0B0D11] flex items-center gap-1 cursor-pointer whitespace-nowrap"
             >
               <Upload className="w-3.5 h-3.5" />
               <span>+ Media</span>
             </button>
           )}
 
-          {/* Inline Playback Controls (shown below lg right between + Media and Split) */}
-          {onTogglePlay && (
-            <div className="flex lg:hidden items-center gap-0.5 sm:gap-1 px-1 shrink-0">
-              <button
-                type="button"
-                onClick={() => onSeek(0)}
-                title="Jump to Start"
-                aria-label="Jump to Start"
-                className="p-1.5 rounded text-slate-300 hover:text-white hover:bg-white/8 cursor-pointer"
-              >
-                <ChevronFirst className="w-4 h-4" />
-              </button>
-              {onStepFrame && (
-                <button
-                  type="button"
-                  onClick={() => onStepFrame(-1)}
-                  title="Step Back"
-                  aria-label="Step Back"
-                  className="p-1.5 rounded text-slate-300 hover:text-white hover:bg-white/8 cursor-pointer"
-                >
-                  <SkipBack className="w-3.5 h-3.5" />
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={onTogglePlay}
-                title="Play / Pause"
-                aria-label={isPlaying ? 'Pause' : 'Play'}
-                className="w-8 h-8 rounded-full bg-amber-500 hover:bg-amber-400 text-[#0B0D11] flex items-center justify-center cursor-pointer mx-0.5 shadow-sm"
-              >
-                {isPlaying ? (
-                  <Pause className="w-3.5 h-3.5 fill-current" />
-                ) : (
-                  <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
-                )}
-              </button>
-              {onStepFrame && (
-                <button
-                  type="button"
-                  onClick={() => onStepFrame(1)}
-                  title="Step Forward"
-                  aria-label="Step Forward"
-                  className="p-1.5 rounded text-slate-300 hover:text-white hover:bg-white/8 cursor-pointer"
-                >
-                  <SkipForward className="w-3.5 h-3.5" />
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => onSeek(totalDuration)}
-                title="Jump to End"
-                aria-label="Jump to End"
-                className="p-1.5 rounded text-slate-300 hover:text-white hover:bg-white/8 cursor-pointer"
-              >
-                <ChevronLast className="w-4 h-4" />
-              </button>
-            </div>
-          )}
-
           <button
             type="button"
             onClick={onSplitAtPlayhead}
             title="Split Clip at Playhead (S)"
-            className="px-2 sm:px-2.5 py-1 rounded text-xs font-medium text-slate-200 hover:bg-white/8 flex items-center gap-1 sm:gap-1.5 cursor-pointer whitespace-nowrap"
+            className="h-8 px-2 shrink-0 rounded text-xs font-medium text-slate-200 hover:bg-white/8 flex items-center gap-1 cursor-pointer whitespace-nowrap"
           >
             <Scissors className="w-3.5 h-3.5 text-amber-400" />
             <span>Split</span>
@@ -688,10 +704,10 @@ export const Timeline: React.FC<TimelineProps> = ({
             disabled={!selectedClipId}
             onClick={onDuplicateSelected}
             title="Duplicate Selected Clip"
-            className="px-2 sm:px-2.5 py-1 rounded text-xs font-medium text-slate-200 hover:bg-white/8 disabled:text-slate-600 disabled:cursor-not-allowed flex items-center gap-1 sm:gap-1.5 cursor-pointer whitespace-nowrap"
+            className="h-8 px-2 shrink-0 rounded text-xs font-medium text-slate-200 hover:bg-white/8 disabled:text-slate-600 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer whitespace-nowrap"
           >
             <Copy className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Duplicate</span>
+            <span>Duplicate</span>
           </button>
 
           <button
@@ -699,26 +715,26 @@ export const Timeline: React.FC<TimelineProps> = ({
             disabled={!selectedClipId}
             onClick={onDeleteSelected}
             title="Delete Selected Clip (Del)"
-            className="px-2 sm:px-2.5 py-1 rounded text-xs font-medium text-rose-400 hover:bg-rose-500/10 disabled:text-slate-600 disabled:cursor-not-allowed flex items-center gap-1 sm:gap-1.5 cursor-pointer whitespace-nowrap"
+            className="h-8 px-2 shrink-0 rounded text-xs font-medium text-rose-400 hover:bg-rose-500/10 disabled:text-slate-600 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer whitespace-nowrap"
           >
             <Trash2 className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Delete</span>
+            <span>Delete</span>
           </button>
 
-          <span className="h-4 w-px bg-white/10 mx-0.5 sm:mx-1" aria-hidden="true" />
+          <span className="h-4 w-px bg-white/10 mx-0.5 shrink-0" aria-hidden="true" />
 
           <button
             type="button"
             onClick={onToggleSnap}
             title="Toggle Magnetic Snapping"
-            className={`px-2 sm:px-2.5 py-1 rounded text-xs font-medium flex items-center gap-1 sm:gap-1.5 cursor-pointer whitespace-nowrap ${
+            className={`h-8 px-2 shrink-0 rounded text-xs font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap ${
               snapEnabled
                 ? 'bg-amber-500/15 text-amber-400'
                 : 'text-slate-400 hover:text-slate-200 hover:bg-white/5'
             }`}
           >
             <Magnet className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Snap</span>
+            <span>Snap</span>
           </button>
 
           {onToggleLoop && (
@@ -727,7 +743,7 @@ export const Timeline: React.FC<TimelineProps> = ({
               onClick={onToggleLoop}
               title="Toggle Loop Playback"
               aria-label="Toggle Loop Playback"
-              className={`lg:hidden p-1.5 rounded cursor-pointer ${
+              className={`h-8 w-8 shrink-0 rounded flex items-center justify-center cursor-pointer ${
                 isLooping
                   ? 'text-amber-400 bg-amber-500/15'
                   : 'text-slate-400 hover:text-slate-200 hover:bg-white/5'
@@ -743,7 +759,7 @@ export const Timeline: React.FC<TimelineProps> = ({
               onClick={onToggleMute}
               title={masterMuted ? 'Unmute' : 'Mute'}
               aria-label={masterMuted ? 'Unmute' : 'Mute'}
-              className="lg:hidden p-1.5 rounded text-slate-400 hover:text-slate-200 hover:bg-white/5 cursor-pointer"
+              className="h-8 w-8 shrink-0 rounded flex items-center justify-center text-slate-400 hover:text-slate-200 hover:bg-white/5 cursor-pointer"
             >
               {masterMuted ? (
                 <VolumeX className="w-3.5 h-3.5 text-rose-400" />
@@ -752,47 +768,43 @@ export const Timeline: React.FC<TimelineProps> = ({
               )}
             </button>
           )}
-        </div>
 
-        {/* Track Adder & Zoom */}
-        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-          <div className="flex items-center gap-0.5 sm:gap-1">
-            <button
-              type="button"
-              onClick={() => onAddTrack('overlay')}
-              className="px-1.5 sm:px-2 py-1 rounded text-[11px] font-medium text-slate-300 hover:text-white hover:bg-white/8 flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            >
-              <Plus className="w-3 h-3 text-sky-400" />
-              <span className="hidden xs:inline sm:inline">Overlay</span>
-              <span className="sm:hidden">PiP</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onAddTrack('effect')}
-              className="px-1.5 sm:px-2 py-1 rounded text-[11px] font-medium text-slate-300 hover:text-white hover:bg-white/8 flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            >
-              <Plus className="w-3 h-3 text-fuchsia-400" />
-              <span>FX</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onAddTrack('text')}
-              className="px-1.5 sm:px-2 py-1 rounded text-[11px] font-medium text-slate-300 hover:text-white hover:bg-white/8 flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            >
-              <Plus className="w-3 h-3 text-violet-400" />
-              <span>Text</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onAddTrack('audio')}
-              className="px-1.5 sm:px-2 py-1 rounded text-[11px] font-medium text-slate-300 hover:text-white hover:bg-white/8 flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            >
-              <Plus className="w-3 h-3 text-emerald-400" />
-              <span>Audio</span>
-            </button>
-          </div>
+          <span className="h-4 w-px bg-white/10 mx-0.5 shrink-0" aria-hidden="true" />
 
-          <div className="flex items-center gap-1 sm:gap-1.5">
+          <button
+            type="button"
+            onClick={() => onAddTrack('overlay')}
+            className="h-8 px-1.5 shrink-0 rounded text-[11px] font-medium text-slate-300 hover:text-white hover:bg-white/8 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-3 h-3 text-sky-400" />
+            <span>Overlay</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onAddTrack('effect')}
+            className="h-8 px-1.5 shrink-0 rounded text-[11px] font-medium text-slate-300 hover:text-white hover:bg-white/8 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-3 h-3 text-fuchsia-400" />
+            <span>FX</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onAddTrack('text')}
+            className="h-8 px-1.5 shrink-0 rounded text-[11px] font-medium text-slate-300 hover:text-white hover:bg-white/8 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-3 h-3 text-violet-400" />
+            <span>Text</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onAddTrack('audio')}
+            className="h-8 px-1.5 shrink-0 rounded text-[11px] font-medium text-slate-300 hover:text-white hover:bg-white/8 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-3 h-3 text-emerald-400" />
+            <span>Audio</span>
+          </button>
+
+          <div className="flex items-center gap-1 pl-1 shrink-0">
             <button
               type="button"
               onClick={() => onChangeZoom(Math.max(24, zoomPxPerSec - 15))}
@@ -808,7 +820,254 @@ export const Timeline: React.FC<TimelineProps> = ({
               value={zoomPxPerSec}
               onChange={(e) => onChangeZoom(parseInt(e.target.value, 10))}
               aria-label="Timeline zoom"
-              className="studio-slider w-14 sm:w-20"
+              className="studio-slider w-14 lg:w-20"
+            />
+            <button
+              type="button"
+              onClick={() => onChangeZoom(Math.min(180, zoomPxPerSec + 15))}
+              title="Zoom In"
+              className="p-1 text-slate-400 hover:text-white cursor-pointer"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Portrait Mobile (< sm): Row 1 Playback Controls + Row 2 Scrollable Editing Controls */}
+      <div className="flex sm:hidden flex-col shrink-0 min-w-0 bg-[#0E1117]">
+        {/* Row 1: Compact Playback Bar (fits narrow mobile screens without overflow) */}
+        <div className="h-10 px-2 border-b border-white/[0.06] flex items-center justify-between gap-1 min-w-0 overflow-hidden">
+          <div className="flex items-center gap-0.5 text-[10px] font-mono-tabular whitespace-nowrap shrink-0">
+            <span className="text-amber-400 font-semibold">{formatTimecode(playheadTime)}</span>
+            <span className="text-slate-500">/</span>
+            <span className="text-slate-400">{formatTimecode(totalDuration)}</span>
+          </div>
+
+          {onTogglePlay && (
+            <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => onSeek(0)}
+                title="Jump to Start"
+                aria-label="Jump to Start"
+                className="p-1 rounded text-slate-300 hover:text-white hover:bg-white/8 cursor-pointer"
+              >
+                <ChevronFirst className="w-3.5 h-3.5" />
+              </button>
+              {onStepFrame && (
+                <button
+                  type="button"
+                  onClick={() => onStepFrame(-1)}
+                  title="Step Back"
+                  aria-label="Step Back"
+                  className="p-1 rounded text-slate-300 hover:text-white hover:bg-white/8 cursor-pointer"
+                >
+                  <SkipBack className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onTogglePlay}
+                title="Play / Pause"
+                aria-label={isPlaying ? 'Pause' : 'Play'}
+                className="w-7 h-7 rounded-full bg-amber-500 hover:bg-amber-400 text-[#0B0D11] flex items-center justify-center cursor-pointer mx-0.5 shadow-sm"
+              >
+                {isPlaying ? (
+                  <Pause className="w-3 h-3 fill-current" />
+                ) : (
+                  <Play className="w-3 h-3 fill-current ml-0.5" />
+                )}
+              </button>
+              {onStepFrame && (
+                <button
+                  type="button"
+                  onClick={() => onStepFrame(1)}
+                  title="Step Forward"
+                  aria-label="Step Forward"
+                  className="p-1 rounded text-slate-300 hover:text-white hover:bg-white/8 cursor-pointer"
+                >
+                  <SkipForward className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onSeek(totalDuration)}
+                title="Jump to End"
+                aria-label="Jump to End"
+                className="p-1 rounded text-slate-300 hover:text-white hover:bg-white/8 cursor-pointer"
+              >
+                <ChevronLast className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          <div className="flex items-center gap-0.5 shrink-0">
+            {onToggleLoop && (
+              <button
+                type="button"
+                onClick={onToggleLoop}
+                title="Toggle Loop Playback"
+                aria-label="Toggle Loop Playback"
+                className={`p-1 rounded cursor-pointer ${
+                  isLooping
+                    ? 'text-amber-400 bg-amber-500/15'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-white/5'
+                }`}
+              >
+                <Repeat className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {onToggleMute && (
+              <button
+                type="button"
+                onClick={onToggleMute}
+                title={masterMuted ? 'Unmute' : 'Mute'}
+                aria-label={masterMuted ? 'Unmute' : 'Mute'}
+                className="p-1 rounded text-slate-400 hover:text-slate-200 hover:bg-white/5 cursor-pointer"
+              >
+                {masterMuted ? (
+                  <VolumeX className="w-3.5 h-3.5 text-rose-400" />
+                ) : (
+                  <Volume2 className="w-3.5 h-3.5" />
+                )}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Row 2: Internally Scrollable Secondary Editing Controls */}
+        <div className="h-9 px-2 border-b border-white/8 flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar">
+          {onToggleSidebar && (
+            <button
+              type="button"
+              onClick={onToggleSidebar}
+              title={sidebarCollapsed ? 'Show track labels sidebar' : 'Hide track labels sidebar'}
+              aria-label={sidebarCollapsed ? 'Show track labels sidebar' : 'Hide track labels sidebar'}
+              className={`h-7 w-7 shrink-0 rounded flex items-center justify-center cursor-pointer ${
+                sidebarCollapsed
+                  ? 'bg-amber-500/15 text-amber-400'
+                  : 'text-slate-300 hover:text-white hover:bg-white/8'
+              }`}
+            >
+              {sidebarCollapsed ? (
+                <PanelLeftOpen className="w-3.5 h-3.5" />
+              ) : (
+                <PanelLeftClose className="w-3.5 h-3.5" />
+              )}
+            </button>
+          )}
+
+          {onDirectImportFiles && (
+            <button
+              type="button"
+              onClick={() => openDirectImport('auto')}
+              title="Import multiple photos, videos, or audio directly to timeline"
+              className="h-7 px-2 shrink-0 rounded text-[11px] font-semibold bg-amber-500 hover:bg-amber-400 text-[#0B0D11] flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <Upload className="w-3 h-3" />
+              <span>+ Media</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onSplitAtPlayhead}
+            title="Split Clip at Playhead"
+            className="h-7 px-2 shrink-0 rounded text-[11px] font-medium text-slate-200 hover:bg-white/8 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+          >
+            <Scissors className="w-3.5 h-3.5 text-amber-400" />
+            <span>Split</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!selectedClipId}
+            onClick={onDuplicateSelected}
+            title="Duplicate Selected Clip"
+            className="h-7 px-1.5 shrink-0 rounded text-[11px] font-medium text-slate-200 hover:bg-white/8 disabled:text-slate-600 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer whitespace-nowrap"
+          >
+            <Copy className="w-3.5 h-3.5" />
+            <span>Dup</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!selectedClipId}
+            onClick={onDeleteSelected}
+            title="Delete Selected Clip"
+            className="h-7 px-1.5 shrink-0 rounded text-[11px] font-medium text-rose-400 hover:bg-rose-500/10 disabled:text-slate-600 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer whitespace-nowrap"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>Del</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleSnap}
+            title="Toggle Magnetic Snapping"
+            className={`h-7 px-1.5 shrink-0 rounded text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+              snapEnabled
+                ? 'bg-amber-500/15 text-amber-400'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-white/5'
+            }`}
+          >
+            <Magnet className="w-3.5 h-3.5" />
+            <span>Snap</span>
+          </button>
+
+          <span className="h-4 w-px bg-white/10 mx-0.5 shrink-0" aria-hidden="true" />
+
+          <button
+            type="button"
+            onClick={() => onAddTrack('overlay')}
+            className="h-7 px-1.5 shrink-0 rounded text-[11px] font-medium text-slate-300 hover:text-white hover:bg-white/8 flex items-center gap-0.5 cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-3 h-3 text-sky-400" />
+            <span>PiP</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onAddTrack('effect')}
+            className="h-7 px-1.5 shrink-0 rounded text-[11px] font-medium text-slate-300 hover:text-white hover:bg-white/8 flex items-center gap-0.5 cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-3 h-3 text-fuchsia-400" />
+            <span>FX</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onAddTrack('text')}
+            className="h-7 px-1.5 shrink-0 rounded text-[11px] font-medium text-slate-300 hover:text-white hover:bg-white/8 flex items-center gap-0.5 cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-3 h-3 text-violet-400" />
+            <span>Text</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onAddTrack('audio')}
+            className="h-7 px-1.5 shrink-0 rounded text-[11px] font-medium text-slate-300 hover:text-white hover:bg-white/8 flex items-center gap-0.5 cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-3 h-3 text-emerald-400" />
+            <span>Audio</span>
+          </button>
+
+          <div className="flex items-center gap-1 pl-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => onChangeZoom(Math.max(24, zoomPxPerSec - 15))}
+              title="Zoom Out"
+              className="p-1 text-slate-400 hover:text-white cursor-pointer"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <input
+              type="range"
+              min={24}
+              max={180}
+              value={zoomPxPerSec}
+              onChange={(e) => onChangeZoom(parseInt(e.target.value, 10))}
+              aria-label="Timeline zoom"
+              className="studio-slider w-14"
             />
             <button
               type="button"

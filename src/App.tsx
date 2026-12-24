@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ExportModal } from './components/ExportModal';
 import { HomeView } from './components/HomeView';
 import { InspectorPanel } from './components/InspectorPanel';
+import { LeftToolRail } from './components/LeftToolRail';
 import { DrawerTab, MediaDrawer } from './components/MediaDrawer';
+import { MobileBottomDock, PortraitDockAction } from './components/MobileBottomDock';
 import { NewProjectConfig } from './components/NewProjectModal';
 import { ProgramMonitor } from './components/ProgramMonitor';
 import { ProjectsModal } from './components/ProjectsModal';
@@ -112,8 +114,9 @@ export default function App() {
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
   const [mobilePanel, setMobilePanel] = useState<'drawer' | 'inspector' | null>(null);
   const [mobileDrawerTab, setMobileDrawerTab] = useState<DrawerTab>('media');
-  const [sidePanelMode, setSidePanelMode] = useState<'media' | 'inspector' | 'none'>('media');
+  const [sidePanelMode, setSidePanelMode] = useState<'media' | 'inspector' | 'none'>('none');
   const [quickWheelOpen, setQuickWheelOpen] = useState(false);
+  const [thumbnailSaved, setThumbnailSaved] = useState(false);
 
   const [aiBusyTask, setAiBusyTask] = useState<string | null>(null);
   const [aiStatusMessage, setAiStatusMessage] = useState<{
@@ -1570,18 +1573,18 @@ export default function App() {
     if (isWideMobileOrTablet()) {
       const isLayerTab =
         tab === 'text' ||
-        tab === 'audio' ||
         tab === 'filters' ||
         tab === 'stickers' ||
-        tab === 'transitions';
+        tab === 'transitions' ||
+        tab === 'effects';
       const currentlySame =
         sidePanelMode === 'media' &&
         (isLayerTab
           ? mobileDrawerTab === 'text' ||
-            mobileDrawerTab === 'audio' ||
             mobileDrawerTab === 'filters' ||
             mobileDrawerTab === 'stickers' ||
-            mobileDrawerTab === 'transitions'
+            mobileDrawerTab === 'transitions' ||
+            mobileDrawerTab === 'effects'
           : mobileDrawerTab === tab);
       if (currentlySame) {
         setSidePanelMode('none');
@@ -1609,21 +1612,67 @@ export default function App() {
   };
 
   const activeSideAction: SideActionId = (() => {
-    const mode = isWideMobileOrTablet()
-      ? sidePanelMode
-      : mobilePanel === 'drawer'
-        ? 'media'
-        : mobilePanel === 'inspector'
-          ? 'inspector'
-          : 'none';
-    if (mode === 'inspector') return 'inspector';
-    if (mode === 'media') {
+    if (sidePanelMode === 'inspector') return 'inspector';
+    if (sidePanelMode === 'media') {
+      if (mobileDrawerTab === 'media') return 'media';
+      if (mobileDrawerTab === 'audio') return 'audio';
+      return 'layers';
+    }
+    return null;
+  })();
+
+  const activePortraitDock: PortraitDockAction = (() => {
+    if (mobilePanel === 'inspector') return 'inspector';
+    if (mobilePanel === 'drawer') {
       if (mobileDrawerTab === 'media') return 'media';
       if (mobileDrawerTab === 'effects') return 'effects';
       return 'layers';
     }
     return null;
   })();
+
+  const handleCaptureThumbnail = () => {
+    const canvas = document.querySelector<HTMLCanvasElement>('canvas[data-program-monitor="true"]');
+    if (!canvas) return;
+    canvas.toBlob(async (blob) => {
+      if (!blob) return;
+      const safeName = (project.name || 'nova-frame').replace(/[^\w-]+/g, '_');
+      const fileName = `${safeName}_thumb_${Date.now()}.png`;
+      try {
+        const file = new File([blob], fileName, { type: 'image/png' });
+        const { asset, blob: savedBlob } = await loadLocalMediaFile(file);
+        setAssets((prev) => [asset, ...prev]);
+        await saveMediaBlobToDB({
+          id: asset.id,
+          name: fileName,
+          type: 'image/png',
+          blob: savedBlob,
+        });
+      } catch {
+        // still allow direct download below
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${safeName}_thumbnail.png`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setThumbnailSaved(true);
+      window.setTimeout(() => setThumbnailSaved(false), 1800);
+    }, 'image/png');
+  };
+
+  const handleToggleMonitorFullscreen = () => {
+    const canvas = document.querySelector<HTMLCanvasElement>('canvas[data-program-monitor="true"]');
+    const stage = canvas?.closest('section') || document.documentElement;
+    if (!document.fullscreenElement) {
+      void stage.requestFullscreen?.().catch(() => {});
+    } else {
+      void document.exitFullscreen?.().catch(() => {});
+    }
+  };
 
   const openQuickImport = (target: 'auto' | 'video' | 'overlay' | 'audio') => {
     quickImportTargetRef.current = target;
@@ -1635,7 +1684,7 @@ export default function App() {
   };
 
   return (
-    <div className="nova-theme-root h-[100dvh] w-screen overflow-hidden flex flex-col bg-[#0B0D11] text-[#F1F3F7]">
+    <div className="nova-theme-root fixed inset-0 sm:static sm:inset-auto sm:h-[100dvh] w-full max-w-full overflow-hidden flex flex-col bg-[#0B0D11] text-[#F1F3F7]">
       {/* Hidden QuickWheel Direct Multi-Media Importer */}
       <input
         ref={quickImportRef}
@@ -1694,89 +1743,27 @@ export default function App() {
         }}
       />
 
-      {/* Upper Studio Workspace: Desktop 3-column; Mobile/Tablet Left Drawer + Full-Height Preview + Right Wheel Cluster */}
-      <main className="flex-1 min-h-0 flex overflow-hidden relative">
-        {/* Inline Left Panel for Landscape Phone & Tablet (matches mockup layout) */}
-        {sidePanelMode === 'media' && (
-          <MediaDrawer
-            className="hidden sm:flex lg:hidden w-[196px] md:w-[228px] shrink-0 bg-[#11141B] border-r border-white/8 flex-col min-h-0 select-none"
-            controlledTab={mobileDrawerTab}
-            onTabChange={setMobileDrawerTab}
-            assets={assets}
-            hasSelectedClip={Boolean(
-              selectedClip && (selectedClip.kind === 'image' || selectedClip.kind === 'video')
-            )}
-            selectedClipSupportsTransition={isMainTrackClip}
-            activeFilterId={selectedClip?.color.preset || 'none'}
-            activeTransitionType={selectedClip?.transitionIn.type || 'none'}
-            activeEffectTypes={(selectedClip?.effects || [])
-              .filter((fx) => fx.enabled)
-              .map((fx) => fx.type)}
-            onImportFiles={handleImportFiles}
-            onImportRecordedAudio={handleImportRecordedAudio}
-            onAddMediaClip={(asset, type) => handleAddMediaClip(asset, type)}
-            onAddTextClip={handleAddTextClip}
-            onAddBlankText={handleAddBlankText}
-            onAddStickerClip={handleAddStickerClip}
-            onApplyFilter={handleApplyFilter}
-            onToggleEffect={handleToggleEffect}
-            onAddEffectLayerClip={(fxType, fullFrame) => handleAddEffectLayerClip(fxType, fullFrame)}
-            onApplyTransition={handleApplyTransition}
-            customFonts={customFonts}
-            onImportFonts={handleImportFonts}
-          />
-        )}
-
-        {sidePanelMode === 'inspector' && (
-          <InspectorPanel
-            className="hidden sm:flex lg:hidden w-[224px] md:w-[252px] shrink-0 bg-[#11141B] border-r border-white/8 flex-col min-h-0 select-none"
-            project={project}
-            selectedClip={selectedClip}
-            isMainTrackClip={isMainTrackClip}
-            playheadTime={playheadTime}
-            aiBusyTask={aiBusyTask}
-            aiStatusMessage={aiStatusMessage}
-            isPickingTrackTarget={Boolean(pickingTrackClipId)}
-            customFonts={customFonts}
-            autoFocusTextToken={autoFocusTextToken}
-            onSeek={handleSeek}
-            onImportFonts={handleImportFonts}
-            onDeleteCustomFont={(id) => void handleDeleteCustomFont(id)}
-            onUpdateProject={(patch) => commitProjectChange((p) => ({ ...p, ...patch }))}
-            onUpdateClip={handleUpdateClip}
-            onSplitClip={(id) => handleSplitClip(id)}
-            onDuplicateClip={(id) => handleDuplicateClip(id)}
-            onDeleteClip={(id) => handleDeleteClip(id)}
-            onRunBackgroundRemoval={handleRunBackgroundRemoval}
-            onRunGenerateSubtitles={handleRunGenerateSubtitles}
-            onStartPickTrackTarget={handleStartPickTrackTarget}
-          />
-        )}
-
-        <MediaDrawer
-          className="hidden lg:flex w-76 xl:w-84 shrink-0 bg-[#11141B] border-r border-white/8 flex-col min-h-0 select-none"
-          assets={assets}
-          hasSelectedClip={Boolean(
-            selectedClip && (selectedClip.kind === 'image' || selectedClip.kind === 'video')
-          )}
-          selectedClipSupportsTransition={isMainTrackClip}
-          activeFilterId={selectedClip?.color.preset || 'none'}
-          activeTransitionType={selectedClip?.transitionIn.type || 'none'}
-          activeEffectTypes={(selectedClip?.effects || [])
-            .filter((fx) => fx.enabled)
-            .map((fx) => fx.type)}
-          onImportFiles={handleImportFiles}
-          onImportRecordedAudio={handleImportRecordedAudio}
-          onAddMediaClip={(asset, type) => handleAddMediaClip(asset, type)}
-          onAddTextClip={handleAddTextClip}
-          onAddBlankText={handleAddBlankText}
-          onAddStickerClip={handleAddStickerClip}
-          onApplyFilter={handleApplyFilter}
-          onToggleEffect={handleToggleEffect}
-          onAddEffectLayerClip={(fxType, fullFrame) => handleAddEffectLayerClip(fxType, fullFrame)}
-          onApplyTransition={handleApplyTransition}
-          customFonts={customFonts}
-          onImportFonts={handleImportFonts}
+      {/* Upper Studio Workspace:
+          - Portrait Android (<sm): Tight aspect-ratio preview with zero wasted vertical space
+          - Tablet, Landscape Phone & Desktop (sm+): LeftToolRail + Huge Center Preview + Circular Wheel on Right */}
+      <main className="w-full max-w-full min-w-0 flex-none sm:flex-1 min-h-0 flex flex-col sm:flex-row overflow-hidden relative">
+        <LeftToolRail
+          canUndo={undoStack.length > 0}
+          canRedo={redoStack.length > 0}
+          settingsActive={sidePanelMode === 'inspector'}
+          onBackHome={() => {
+            stopPlayback();
+            lastSavedStampRef.current = project.updatedAt;
+            saveProjectToDB(project)
+              .then(() => listProjectsFromDB())
+              .then((list) => setSavedProjects(list))
+              .catch(() => {});
+            setActiveView('home');
+          }}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          onToggleFullscreen={handleToggleMonitorFullscreen}
+          onToggleSettings={handleSideInspectorAction}
         />
 
         <ProgramMonitor
@@ -1881,37 +1868,18 @@ export default function App() {
           }}
         />
 
-        <InspectorPanel
-          className="hidden lg:flex w-76 xl:w-80 shrink-0 bg-[#11141B] border-l border-white/8 flex-col min-h-0 select-none"
-          project={project}
-          selectedClip={selectedClip}
-          isMainTrackClip={isMainTrackClip}
-          playheadTime={playheadTime}
-          aiBusyTask={aiBusyTask}
-          aiStatusMessage={aiStatusMessage}
-          isPickingTrackTarget={Boolean(pickingTrackClipId)}
-          customFonts={customFonts}
-          autoFocusTextToken={autoFocusTextToken}
-          onSeek={handleSeek}
-          onImportFonts={handleImportFonts}
-          onDeleteCustomFont={(id) => void handleDeleteCustomFont(id)}
-          onUpdateProject={(patch) => commitProjectChange((p) => ({ ...p, ...patch }))}
-          onUpdateClip={handleUpdateClip}
-          onSplitClip={(id) => handleSplitClip(id)}
-          onDuplicateClip={(id) => handleDuplicateClip(id)}
-          onDeleteClip={(id) => handleDeleteClip(id)}
-          onRunBackgroundRemoval={handleRunBackgroundRemoval}
-          onRunGenerateSubtitles={handleRunGenerateSubtitles}
-          onStartPickTrackTarget={handleStartPickTrackTarget}
-        />
-        {/* Right-Side KineMaster Action Wheel Cluster (Mobile & Tablet) */}
+        {/* Right-Side Iconic KineMaster Circular Wheel (Tablet, Landscape & Desktop) */}
         <SideActionWheel
           activeAction={activeSideAction}
-          hasSelectedClip={Boolean(selectedClip)}
+          thumbnailSaved={thumbnailSaved}
+          onCaptureThumbnail={handleCaptureThumbnail}
           onSelectMedia={() => handleSideDrawerAction('media')}
-          onSelectEffects={() => handleSideDrawerAction('effects')}
           onSelectLayers={() => handleSideDrawerAction('text')}
-          onSelectInspector={handleSideInspectorAction}
+          onSelectAudio={() => handleSideDrawerAction('audio')}
+          onSelectRec={() => {
+            setMobileDrawerTab('audio');
+            setSidePanelMode('media');
+          }}
           onOpenQuickWheel={() => setQuickWheelOpen(true)}
         />
       </main>
@@ -1993,7 +1961,99 @@ export default function App() {
         }}
       />
 
-      {/* Narrow Portrait Phone Slide-Up Bottom Sheet (below sm only; >=sm uses inline left column) */}
+      {/* Portrait Android Bottom Curved KineMaster Dock (below sm only) */}
+      <MobileBottomDock
+        activeAction={activePortraitDock}
+        hasSelectedClip={Boolean(selectedClip)}
+        onSelectLayers={() => handleSideDrawerAction('text')}
+        onSelectEffects={() => handleSideDrawerAction('effects')}
+        onOpenWheel={() => setQuickWheelOpen(true)}
+        onSelectMedia={() => handleSideDrawerAction('media')}
+        onSelectInspector={handleSideInspectorAction}
+      />
+
+      {/* Landscape Phone, Tablet & Desktop Slide-Over Panel (keeps huge preview intact when closed) */}
+      {sidePanelMode !== 'none' && (
+        <div className="hidden sm:flex fixed inset-0 z-40">
+          <button
+            type="button"
+            aria-label="Close panel"
+            onClick={() => setSidePanelMode('none')}
+            className="flex-1 bg-black/45 backdrop-blur-[1px] cursor-default order-2"
+          />
+          <div className="order-1 w-[312px] md:w-[348px] max-w-[82vw] h-full bg-[#11141B] border-r border-white/15 shadow-[12px_0_40px_rgba(0,0,0,0.65)] flex flex-col overflow-hidden">
+            {sidePanelMode === 'media' ? (
+              <MediaDrawer
+                className="flex-1 w-full min-h-0 bg-[#11141B] flex flex-col select-none"
+                controlledTab={mobileDrawerTab}
+                onTabChange={setMobileDrawerTab}
+                onMobileClose={() => setSidePanelMode('none')}
+                assets={assets}
+                hasSelectedClip={Boolean(
+                  selectedClip && (selectedClip.kind === 'image' || selectedClip.kind === 'video')
+                )}
+                selectedClipSupportsTransition={isMainTrackClip}
+                activeFilterId={selectedClip?.color.preset || 'none'}
+                activeTransitionType={selectedClip?.transitionIn.type || 'none'}
+                activeEffectTypes={(selectedClip?.effects || [])
+                  .filter((fx) => fx.enabled)
+                  .map((fx) => fx.type)}
+                onImportFiles={handleImportFiles}
+                onImportRecordedAudio={handleImportRecordedAudio}
+                onAddMediaClip={(asset, type) => {
+                  handleAddMediaClip(asset, type);
+                  setSidePanelMode('none');
+                }}
+                onAddTextClip={(preset) => {
+                  handleAddTextClip(preset);
+                  setSidePanelMode('none');
+                }}
+                onAddBlankText={handleAddBlankText}
+                onAddStickerClip={(preset) => {
+                  handleAddStickerClip(preset);
+                  setSidePanelMode('none');
+                }}
+                onApplyFilter={handleApplyFilter}
+                onToggleEffect={handleToggleEffect}
+                onAddEffectLayerClip={(fxType, fullFrame) => {
+                  handleAddEffectLayerClip(fxType, fullFrame);
+                  setSidePanelMode('none');
+                }}
+                onApplyTransition={handleApplyTransition}
+                customFonts={customFonts}
+                onImportFonts={handleImportFonts}
+              />
+            ) : (
+              <InspectorPanel
+                className="flex-1 w-full min-h-0 bg-[#11141B] flex flex-col select-none"
+                onMobileClose={() => setSidePanelMode('none')}
+                project={project}
+                selectedClip={selectedClip}
+                isMainTrackClip={isMainTrackClip}
+                playheadTime={playheadTime}
+                aiBusyTask={aiBusyTask}
+                aiStatusMessage={aiStatusMessage}
+                isPickingTrackTarget={Boolean(pickingTrackClipId)}
+                customFonts={customFonts}
+                autoFocusTextToken={autoFocusTextToken}
+                onSeek={handleSeek}
+                onImportFonts={handleImportFonts}
+                onDeleteCustomFont={(id) => void handleDeleteCustomFont(id)}
+                onUpdateProject={(patch) => commitProjectChange((p) => ({ ...p, ...patch }))}
+                onUpdateClip={handleUpdateClip}
+                onSplitClip={(id) => handleSplitClip(id)}
+                onDuplicateClip={(id) => handleDuplicateClip(id)}
+                onDeleteClip={(id) => handleDeleteClip(id)}
+                onRunBackgroundRemoval={handleRunBackgroundRemoval}
+                onRunGenerateSubtitles={handleRunGenerateSubtitles}
+                onStartPickTrackTarget={handleStartPickTrackTarget}
+              />
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Narrow Portrait Phone Slide-Up Bottom Sheet (below sm only) */}
       {mobilePanel && (
         <div className="sm:hidden fixed inset-x-0 bottom-0 top-[34dvh] z-40 rounded-t-2xl bg-[#11141B] border-t border-white/15 shadow-[0_-12px_40px_rgba(0,0,0,0.8)] flex flex-col overflow-hidden pb-safe">
           {mobilePanel === 'drawer' ? (

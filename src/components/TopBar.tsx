@@ -46,72 +46,77 @@ export const TopBar: React.FC<TopBarProps> = ({
   };
 
   return (
-    <header className="h-12 lg:h-13 shrink-0 bg-[#11141B] border-b border-white/8 px-2.5 sm:px-4 lg:px-5 flex items-center justify-between gap-2 lg:gap-8 select-none">
-      {/* Zone 1: Brand Mark + Wordmark + Mobile Quick Undo/Redo */}
-      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0">
+    <header className="w-full max-w-full min-w-0 h-12 lg:h-13 shrink-0 bg-[#11141B] border-b border-white/8 px-2 sm:px-3 lg:px-4 flex items-center justify-between gap-1.5 sm:gap-2 lg:gap-4 select-none overflow-hidden">
+      {/* Zone 1: Brand Mark + Mobile Quick Actions */}
+      <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 flex-1 lg:flex-none shrink lg:shrink-0 overflow-hidden">
         <button
           type="button"
           onClick={onOpenHome}
           title="Back to Home"
-          className="flex items-center gap-1.5 sm:gap-2 font-display text-sm sm:text-base lg:text-lg font-bold tracking-tight text-white hover:text-amber-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[36px]"
+          className="flex items-center gap-1.5 font-display text-sm sm:text-base lg:text-lg font-bold tracking-tight text-white hover:text-amber-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[36px]"
         >
           <NovaLogo size={24} />
-          <span className="hidden sm:inline">Nova Studio</span>
+          <span className="hidden lg:inline">Nova Studio</span>
         </button>
 
-        {/* Compact mobile icon actions */}
-        <div className="flex lg:hidden items-center gap-0.5">
+        {/* Scrollable quick icons on narrow screens so Export never clips */}
+        <div className="flex lg:hidden items-center gap-0.5 min-w-0 overflow-x-auto no-scrollbar">
+          {/* Projects folder visible on all mobile/tablet sizes */}
           <button
             type="button"
             onClick={onOpenProjects}
             title="Projects"
-            className="p-1.5 rounded text-slate-300 hover:text-white hover:bg-white/8 cursor-pointer"
+            className="p-1 sm:p-1.5 rounded text-slate-300 hover:text-white hover:bg-white/8 cursor-pointer shrink-0"
           >
             <FolderOpen className="w-4 h-4" />
           </button>
-          <button
-            type="button"
-            onClick={onUndo}
-            disabled={!canUndo}
-            title="Undo"
-            className="p-1.5 rounded text-slate-300 hover:text-white disabled:text-slate-600 cursor-pointer"
-          >
-            <Undo2 className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={onRedo}
-            disabled={!canRedo}
-            title="Redo"
-            className="p-1.5 rounded text-slate-300 hover:text-white disabled:text-slate-600 cursor-pointer"
-          >
-            <Redo2 className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={onSaveProject}
-            title={saveLabel === 'Saving...' ? 'Autosaving...' : 'Saved (Click to save now)'}
-            className="p-1.5 rounded text-slate-300 hover:text-white cursor-pointer"
-          >
-            {saveLabel === 'Saved' ? (
-              <Check className="w-4 h-4 text-emerald-400" />
-            ) : (
-              <Save className={`w-4 h-4 ${saveLabel === 'Saving...' ? 'text-amber-400 animate-pulse' : ''}`} />
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={onOpenTheme}
-            title="Theme & Accent Colors"
-            className="p-1.5 rounded text-slate-300 hover:text-amber-400 cursor-pointer"
-          >
-            <Palette className="w-4 h-4" />
-          </button>
+
+          {/* Portrait-only quick actions (in landscape/tablet, Undo/Redo live on LeftToolRail and Check/Palette live at far right) */}
+          <div className="flex sm:hidden items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={onUndo}
+              disabled={!canUndo}
+              title="Undo"
+              className="p-1 rounded text-slate-300 hover:text-white disabled:text-slate-600 cursor-pointer"
+            >
+              <Undo2 className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={onRedo}
+              disabled={!canRedo}
+              title="Redo"
+              className="p-1 rounded text-slate-300 hover:text-white disabled:text-slate-600 cursor-pointer"
+            >
+              <Redo2 className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={onSaveProject}
+              title={saveLabel === 'Saving...' ? 'Autosaving...' : 'Saved (Click to save now)'}
+              className="p-1 rounded text-slate-300 hover:text-white cursor-pointer"
+            >
+              {saveLabel === 'Saved' ? (
+                <Check className="w-4 h-4 text-emerald-400" />
+              ) : (
+                <Save className={`w-4 h-4 ${saveLabel === 'Saving...' ? 'text-amber-400 animate-pulse' : ''}`} />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={onOpenTheme}
+              title="Theme & Accent Colors"
+              className="p-1 rounded text-slate-300 hover:text-amber-400 cursor-pointer"
+            >
+              <Palette className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       </div>
 
       {/* Zone 2: Desktop single-line workspace links & controls */}
-      <nav className="hidden lg:flex items-center gap-5 text-sm font-medium text-slate-300 overflow-x-auto">
+      <nav className="hidden lg:flex flex-1 min-w-0 justify-center items-center gap-4 xl:gap-5 text-sm font-medium text-slate-300 overflow-x-auto no-scrollbar">
         <button
           type="button"
           onClick={onOpenHome}
@@ -185,8 +190,8 @@ export const TopBar: React.FC<TopBarProps> = ({
         </button>
       </nav>
 
-      {/* Zone 3: App Install, Video Save & Export actions */}
-      <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+      {/* Zone 3: App Install, Video Save, Export & Landscape Status Icons */}
+      <div className="flex items-center gap-1 sm:gap-1.5 lg:gap-2 shrink-0">
         <button
           type="button"
           onClick={nextRatio}
@@ -195,24 +200,48 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           {aspectRatio}
         </button>
-        <PWAInstallButton variant="compact" className="hidden md:flex" />
+        <PWAInstallButton variant="compact" className="hidden lg:flex" />
         <button
           type="button"
           onClick={onQuickSaveVideo}
           title="Enregistrer la vidéo dans My Videos pour l'installer"
-          className="px-2 sm:px-3.5 py-1.5 sm:py-2 text-[11px] sm:text-xs font-semibold text-sky-300 bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="px-2 sm:px-3 lg:px-3.5 py-1.5 sm:py-1.5 lg:py-2 text-[11px] sm:text-xs font-semibold text-sky-300 bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
-          <span className="hidden sm:inline">Enregistrer Vidéo</span>
-          <span className="sm:hidden">Enregistrer</span>
+          <span className="hidden lg:inline">Enregistrer Vidéo</span>
+          <span className="lg:hidden">Enregistrer</span>
         </button>
         <button
           type="button"
           onClick={onOpenExport}
-          className="px-2 sm:px-4 py-1.5 sm:py-2 text-[11px] sm:text-xs font-semibold text-[#0B0D11] bg-amber-500 hover:bg-amber-400 active:bg-amber-600 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="px-2 sm:px-3 lg:px-4 py-1.5 sm:py-1.5 lg:py-2 text-[11px] sm:text-xs font-semibold text-[#0B0D11] bg-amber-500 hover:bg-amber-400 active:bg-amber-600 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
-          <span className="hidden sm:inline">Export Video</span>
-          <span className="sm:hidden">Export</span>
+          <span className="hidden lg:inline">Export Video</span>
+          <span className="lg:hidden">Export</span>
         </button>
+
+        {/* Landscape/Tablet far-right Saved Check & Theme Palette (matches mockup) */}
+        <div className="hidden sm:flex lg:hidden items-center gap-0.5 pl-0.5">
+          <button
+            type="button"
+            onClick={onSaveProject}
+            title={saveLabel === 'Saving...' ? 'Autosaving...' : 'Saved (Click to save now)'}
+            className="p-1.5 rounded text-slate-300 hover:text-white cursor-pointer"
+          >
+            {saveLabel === 'Saved' ? (
+              <Check className="w-4 h-4 text-emerald-400" />
+            ) : (
+              <Save className={`w-4 h-4 ${saveLabel === 'Saving...' ? 'text-amber-400 animate-pulse' : ''}`} />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={onOpenTheme}
+            title="Theme & Accent Colors"
+            className="p-1.5 rounded text-slate-300 hover:text-amber-400 cursor-pointer"
+          >
+            <Palette className="w-4 h-4" />
+          </button>
+        </div>
       </div>
     </header>
   );
