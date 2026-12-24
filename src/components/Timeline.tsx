@@ -61,6 +61,7 @@ interface TimelineProps {
   onToggleLoop?: () => void;
   onToggleMute?: () => void;
   onSelectTransitionSlot?: (incomingClipId: string) => void;
+  onReorderMainClip?: (clipId: string, targetIndex: number, pushHistory?: boolean) => void;
 }
 
 const TRACK_COLORS: Record<TrackType, string> = {
@@ -119,6 +120,7 @@ export const Timeline: React.FC<TimelineProps> = ({
   onToggleLoop,
   onToggleMute,
   onSelectTransitionSlot,
+  onReorderMainClip,
 }) => {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const directImportRef = useRef<HTMLInputElement>(null);
@@ -279,8 +281,10 @@ export const Timeline: React.FC<TimelineProps> = ({
     };
   }, [sidebarCollapsed]);
 
-  const timelineSpan = Math.max(totalDuration + 10, 24);
-  const canvasWidthPx = Math.max(900, Math.ceil(timelineSpan * zoomPxPerSec));
+  // Lock scrollable media span tightly to actual media duration (no empty space tail!)
+  const maxScrubTime = Math.max(0, totalDuration);
+  const timelineSpan = Math.max(maxScrubTime, 0.5);
+  const canvasWidthPx = Math.max(120, Math.ceil(timelineSpan * zoomPxPerSec));
   const centerPadPx = Math.max(0, Math.floor(laneViewportW / 2));
   const totalContentWidthPx = centerPadPx + canvasWidthPx + centerPadPx;
 
@@ -289,7 +293,8 @@ export const Timeline: React.FC<TimelineProps> = ({
     const el = scrollContainerRef.current;
     if (!el) return;
     if (!isPlaying && performance.now() < userScrollLockRef.current) return;
-    const targetLeft = Math.max(0, playheadTime * zoomPxPerSec);
+    const clampedT = Math.max(0, Math.min(maxScrubTime, playheadTime));
+    const targetLeft = clampedT * zoomPxPerSec;
     if (Math.abs(el.scrollLeft - targetLeft) > 0.75) {
       programmaticScrollRef.current = true;
       el.scrollLeft = targetLeft;
@@ -297,7 +302,7 @@ export const Timeline: React.FC<TimelineProps> = ({
         programmaticScrollRef.current = false;
       });
     }
-  }, [playheadTime, zoomPxPerSec, centerPadPx, isPlaying]);
+  }, [playheadTime, zoomPxPerSec, centerPadPx, isPlaying, maxScrubTime]);
 
   const handleLaneScroll = () => {
     const el = scrollContainerRef.current;
@@ -307,7 +312,7 @@ export const Timeline: React.FC<TimelineProps> = ({
       return;
     }
     userScrollLockRef.current = performance.now() + 200;
-    const nextTime = Math.max(0, Math.min(timelineSpan, el.scrollLeft / zoomPxPerSec));
+    const nextTime = Math.max(0, Math.min(maxScrubTime, el.scrollLeft / zoomPxPerSec));
     if (Math.abs(nextTime - playheadTime) > 0.008) {
       onSeek(Number(nextTime.toFixed(3)));
     }
@@ -336,7 +341,7 @@ export const Timeline: React.FC<TimelineProps> = ({
     e.stopPropagation();
     const seek = (clientX: number) => {
       userScrollLockRef.current = 0;
-      onSeek(Number(Math.min(timelineSpan, timeFromClientX(clientX)).toFixed(3)));
+      onSeek(Number(Math.max(0, Math.min(maxScrubTime, timeFromClientX(clientX))).toFixed(3)));
     };
     seek(e.clientX);
     const onMove = (ev: PointerEvent) => seek(ev.clientX);
@@ -384,11 +389,20 @@ export const Timeline: React.FC<TimelineProps> = ({
     const track = project.tracks.find((t) => t.id === clip.trackId);
     if (track?.locked) return;
 
+    const isMainVideo = track?.type === 'video';
     const startClientX = e.clientX;
     const origStart = clip.startTime;
     const origDur = clip.duration;
     const origOffset = clip.sourceOffset;
     const snapPoints = findSnapPoints(clip.id);
+
+    // Pre-drag snapshot of main-track clip order & midpoints for jitter-free magnetic reordering
+    const laneSnapshot = isMainVideo
+      ? project.clips
+          .filter((c) => c.trackId === clip.trackId)
+          .sort((a, b) => a.startTime - b.startTime)
+      : [];
+    let currentOrderIdx = laneSnapshot.findIndex((c) => c.id === clip.id);
 
     if (mode === 'trim-left' || mode === 'trim-right') {
       setActiveTrim({ clipId: clip.id, mode, duration: origDur });
@@ -398,6 +412,28 @@ export const Timeline: React.FC<TimelineProps> = ({
       const dt = (ev.clientX - startClientX) / zoomPxPerSec;
 
       if (mode === 'move') {
+        if (isMainVideo && onReorderMainClip && laneSnapshot.length > 1) {
+          // Magnetic reorder: slide past neighbor midpoints without leaving gaps
+          const draggedCenter = Math.max(0, origStart + origDur * 0.5 + dt);
+          const others = laneSnapshot.filter((c) => c.id !== clip.id);
+          let targetIdx = others.length;
+          let cursor = 0;
+          for (let i = 0; i < others.length; i++) {
+            const mid = cursor + others[i].duration * 0.5;
+            if (draggedCenter < mid) {
+              targetIdx = i;
+              break;
+            }
+            cursor += others[i].duration;
+          }
+          if (targetIdx !== currentOrderIdx) {
+            currentOrderIdx = targetIdx;
+            onReorderMainClip(clip.id, targetIdx, false);
+          }
+          setSnapGuideTime(null);
+          return;
+        }
+
         const rawStart = Math.max(0, origStart + dt);
         const sStart = snapTime(rawStart, snapPoints);
         const sEnd = snapTime(rawStart + origDur, snapPoints);
@@ -417,6 +453,26 @@ export const Timeline: React.FC<TimelineProps> = ({
           false
         );
       } else if (mode === 'trim-left') {
+        if (isMainVideo) {
+          // Magnetic trim-left: shorten/extend duration and ripple whole timeline cleanly (zero gap!)
+          const maxDelta = origDur - 0.25;
+          const minDelta = clip.kind === 'video' ? -origOffset / Math.max(0.25, clip.speed) : -Math.max(origDur, 60);
+          const actualDt = Math.max(minDelta, Math.min(maxDelta, dt));
+          const newDur = Math.max(0.25, Number((origDur - actualDt).toFixed(3)));
+          setSnapGuideTime(null);
+          setActiveTrim({ clipId: clip.id, mode: 'trim-left', duration: newDur });
+          onUpdateClip(
+            clip.id,
+            (c) => ({
+              ...c,
+              duration: newDur,
+              sourceOffset: Math.max(0, Number((origOffset + actualDt * c.speed).toFixed(3))),
+            }),
+            false
+          );
+          return;
+        }
+
         const maxDelta = origDur - 0.25;
         const minDelta = -origStart;
         const clampedDt = Math.max(minDelta, Math.min(maxDelta, dt));

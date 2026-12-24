@@ -67,6 +67,14 @@ import {
   saveMediaBlobToDB,
   saveProjectToDB,
 } from './utils/storage';
+import {
+  applyMagneticClipUpdate,
+  applyMagneticDelete,
+  applyMagneticDuplicate,
+  applyMagneticInsertOnVideoTrack,
+  applyMagneticReorderMainClip,
+  packMainTrack,
+} from './utils/magneticTimeline';
 
 export default function App() {
   const [activeView, setActiveView] = useState<'home' | 'editor'>('home');
@@ -204,7 +212,7 @@ export default function App() {
         if (projs.length > 0) {
           if (typeof window !== 'undefined') window.localStorage.setItem('nova_studio_seeded', '1');
           setSavedProjects(projs);
-          setProject(projs[0]);
+          setProject(packMainTrack(projs[0]));
           setSelectedClipId(projs[0].clips[0]?.id || null);
         } else if (!seeded) {
           const starter = createStarterProject();
@@ -274,7 +282,7 @@ export default function App() {
           setUndoStack((st) => [...st.slice(-39), prev]);
           setRedoStack([]);
         }
-        return { ...updater(prev), updatedAt: Date.now() };
+        return { ...packMainTrack(updater(prev)), updatedAt: Date.now() };
       });
     },
     []
@@ -576,10 +584,16 @@ export default function App() {
         transitionIn: { type: 'none', duration: 0.6 },
       };
 
-      commitProjectChange((prev) => ({
-        ...prev,
-        clips: [...prev.clips, newClip],
-      }));
+      if (resolvedType === 'video') {
+        commitProjectChange((prev) =>
+          applyMagneticInsertOnVideoTrack(prev, newClip, explicitTime)
+        );
+      } else {
+        commitProjectChange((prev) => ({
+          ...prev,
+          clips: [...prev.clips, newClip],
+        }));
+      }
       setSelectedClipId(newClip.id);
     },
     [project.tracks, project.clips, playheadTime, commitProjectChange]
@@ -885,10 +899,17 @@ export default function App() {
   const handleUpdateClip = useCallback(
     (clipId: string, updater: (clip: TimelineClip) => TimelineClip, pushHistory = true) => {
       commitProjectChange(
-        (prev) => ({
-          ...prev,
-          clips: prev.clips.map((c) => (c.id === clipId ? updater(c) : c)),
-        }),
+        (prev) => applyMagneticClipUpdate(prev, clipId, updater),
+        pushHistory
+      );
+    },
+    [commitProjectChange]
+  );
+
+  const handleReorderMainClip = useCallback(
+    (clipId: string, targetIndex: number, pushHistory = false) => {
+      commitProjectChange(
+        (prev) => applyMagneticReorderMainClip(prev, clipId, targetIndex),
         pushHistory
       );
     },
@@ -977,7 +998,7 @@ export default function App() {
         motionTrack: clip.motionTrack ? { ...clip.motionTrack } : undefined,
         transitionIn: { type: 'none', duration: 0.5 },
       };
-      commitProjectChange((prev) => ({ ...prev, clips: [...prev.clips, copy] }));
+      commitProjectChange((prev) => applyMagneticDuplicate(prev, clip, copy));
       setSelectedClipId(copy.id);
     },
     [selectedClipId, project.clips, commitProjectChange]
@@ -987,10 +1008,7 @@ export default function App() {
     (targetId?: string) => {
       const id = targetId || selectedClipId;
       if (!id) return;
-      commitProjectChange((prev) => ({
-        ...prev,
-        clips: prev.clips.filter((c) => c.id !== id),
-      }));
+      commitProjectChange((prev) => applyMagneticDelete(prev, id));
       if (selectedClipId === id) setSelectedClipId(null);
     },
     [selectedClipId, commitProjectChange]
@@ -1463,7 +1481,7 @@ export default function App() {
     (proj: ProjectState) => {
       stopPlayback();
       lastSavedStampRef.current = proj.updatedAt;
-      setProject(proj);
+      setProject(packMainTrack(proj));
       setPlayheadTime(0);
       setSelectedClipId(proj.clips[0]?.id || null);
       setUndoStack([]);
@@ -1944,6 +1962,7 @@ export default function App() {
         onAddTrack={handleAddTrack}
         onToggleTrackProp={handleToggleTrackProp}
         onUpdateClip={handleUpdateClip}
+        onReorderMainClip={handleReorderMainClip}
         onDropAssetOnTrack={(assetId, trackId, time) => {
           const asset = assetsMap.get(assetId);
           const track = project.tracks.find((t) => t.id === trackId);
