@@ -1,0 +1,210 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Outfit', sans-serif;
+    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+
+    --bg-canvas: #0b0d11;
+    --bg-surface: #11141b;
+    --bg-surface-alt: #0e1117;
+    --bg-elevated: #161a23;
+    --border-subtle: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --text-primary: #f1f3f7;
+    --text-secondary: #cbd5e1;
+    --text-muted: #94a3b8;
+    --scrollbar-track: #0e1117;
+    --scrollbar-thumb: #272c38;
+
+    --accent: #f59e0b;
+    --accent-hover: #fbbf24;
+    --accent-dark: #d97706;
+    --accent-soft: rgba(245, 158, 11, 0.18);
+    --accent-border: rgba(245, 158, 11, 0.45);
+    --accent-contrast: #0b0d11;
+    --accent-rgb: 245, 158, 11;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    font-family: var(--font-sans);
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Theme utility helpers backed by semantic CSS custom properties */
+.nova-canvas {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+}
+.nova-surface {
+  background-color: var(--bg-surface);
+  border-color: var(--border-subtle);
+}
+.nova-surface-alt {
+  background-color: var(--bg-surface-alt);
+  border-color: var(--border-subtle);
+}
+.nova-elevated {
+  background-color: var(--bg-elevated);
+  border-color: var(--border-subtle);
+}
+.nova-accent-bg {
+  background-color: var(--accent);
+  color: var(--accent-contrast);
+}
+.nova-accent-bg:hover {
+  background-color: var(--accent-hover);
+}
+.nova-accent-text {
+  color: var(--accent);
+}
+.nova-accent-soft {
+  background-color: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent-border);
+}
+
+/* Dynamic theme surface remapping across all presets (Obsidian, Midnight, Carbon, Crimson, Emerald, Daylight) */
+.nova-theme-root {
+  color: var(--text-primary);
+  background-color: var(--bg-canvas);
+}
+.nova-theme-root .bg-\[\#0B0D11\],
+.nova-theme-root .bg-\[\#080A0E\],
+.nova-theme-root .bg-\[\#06080B\] {
+  background-color: var(--bg-canvas);
+}
+.nova-theme-root .bg-\[\#11141B\],
+.nova-theme-root .bg-\[\#11141B\]\/95,
+.nova-theme-root .bg-\[\#13161D\] {
+  background-color: var(--bg-surface);
+}
+.nova-theme-root .bg-\[\#0E1117\] {
+  background-color: var(--bg-surface-alt);
+}
+.nova-theme-root .bg-\[\#161A23\],
+.nova-theme-root .bg-\[\#181C26\],
+.nova-theme-root .bg-\[\#1D222E\],
+.nova-theme-root .bg-\[\#1E2330\],
+.nova-theme-root .bg-\[\#212633\] {
+  background-color: var(--bg-elevated);
+}
+.nova-theme-root .bg-amber-500.text-\[\#0B0D11\],
+.nova-theme-root .bg-amber-500.hover\:bg-amber-400.text-\[\#0B0D11\] {
+  color: var(--accent-contrast);
+}
+:root.light .nova-theme-root .text-white,
+:root.light .nova-theme-root .text-slate-100,
+:root.light .nova-theme-root .text-slate-200 {
+  color: var(--text-primary);
+}
+:root.light .nova-theme-root .text-slate-300 {
+  color: var(--text-secondary);
+}
+:root.light .nova-theme-root .text-slate-400,
+:root.light .nova-theme-root .text-slate-500 {
+  color: var(--text-muted);
+}
+.nova-theme-root .clip-label-light,
+:root.light .nova-theme-root .clip-label-light {
+  color: #ffffff;
+}
+.nova-theme-root .border-white\/8,
+.nova-theme-root .border-white\/10,
+.nova-theme-root .border-white\/12,
+.nova-theme-root .border-white\/15 {
+  border-color: var(--border-subtle);
+}
+
+/* Custom slim studio scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--scrollbar-track);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+/* Range input studio styling */
+input[type='range'].studio-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type='range'].studio-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border-strong);
+}
+
+input[type='range'].studio-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--accent);
+  margin-top: -4px;
+  border: 2px solid var(--bg-canvas);
+  transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+input[type='range'].studio-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.2);
+}
+
+@media (pointer: coarse) {
+  input[type='range'].studio-slider::-webkit-slider-thumb {
+    width: 18px;
+    height: 18px;
+    margin-top: -7px;
+  }
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
