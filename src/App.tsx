@@ -1964,6 +1964,14 @@ export default function App() {
         onStepFrame={handleStepFrame}
         onToggleLoop={() => setIsLooping((v) => !v)}
         onToggleMute={() => setMasterMuted((v) => !v)}
+        onSelectTransitionSlot={() => {
+          setMobileDrawerTab('transitions');
+          if (isWideMobileOrTablet()) {
+            setSidePanelMode('media');
+          } else {
+            setMobilePanel('drawer');
+          }
+        }}
       />
 
       {/* Narrow Portrait Phone Slide-Up Bottom Sheet (below sm only; >=sm uses inline left column) */}

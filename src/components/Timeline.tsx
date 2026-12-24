@@ -60,6 +60,7 @@ interface TimelineProps {
   onStepFrame?: (delta: number) => void;
   onToggleLoop?: () => void;
   onToggleMute?: () => void;
+  onSelectTransitionSlot?: (incomingClipId: string) => void;
 }
 
 const TRACK_COLORS: Record<TrackType, string> = {
@@ -117,10 +118,14 @@ export const Timeline: React.FC<TimelineProps> = ({
   onStepFrame,
   onToggleLoop,
   onToggleMute,
+  onSelectTransitionSlot,
 }) => {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const directImportRef = useRef<HTMLInputElement>(null);
   const directTargetRef = useRef<'auto' | 'video' | 'overlay' | 'audio'>('auto');
+  const programmaticScrollRef = useRef(false);
+  const userScrollLockRef = useRef(0);
+  const [laneViewportW, setLaneViewportW] = useState(400);
   const [snapGuideTime, setSnapGuideTime] = useState<number | null>(null);
   const [activeTrim, setActiveTrim] = useState<{
     clipId: string;
@@ -255,26 +260,83 @@ export const Timeline: React.FC<TimelineProps> = ({
     }
   };
 
+  // Measure scrollable viewport width so time 0 and end align with KineMaster's fixed center playhead
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const measure = () => {
+      if (el.clientWidth > 0) setLaneViewportW(el.clientWidth);
+    };
+    measure();
+    const obs = new ResizeObserver(measure);
+    obs.observe(el);
+    window.addEventListener('resize', measure);
+    window.addEventListener('orientationchange', measure);
+    return () => {
+      obs.disconnect();
+      window.removeEventListener('resize', measure);
+      window.removeEventListener('orientationchange', measure);
+    };
+  }, [sidebarCollapsed]);
+
   const timelineSpan = Math.max(totalDuration + 10, 24);
   const canvasWidthPx = Math.max(900, Math.ceil(timelineSpan * zoomPxPerSec));
+  const centerPadPx = Math.max(0, Math.floor(laneViewportW / 2));
+  const totalContentWidthPx = centerPadPx + canvasWidthPx + centerPadPx;
+
+  // Keep timeline scroll position locked underneath the fixed center playhead during playback/seek/zoom
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    if (!isPlaying && performance.now() < userScrollLockRef.current) return;
+    const targetLeft = Math.max(0, playheadTime * zoomPxPerSec);
+    if (Math.abs(el.scrollLeft - targetLeft) > 0.75) {
+      programmaticScrollRef.current = true;
+      el.scrollLeft = targetLeft;
+      window.requestAnimationFrame(() => {
+        programmaticScrollRef.current = false;
+      });
+    }
+  }, [playheadTime, zoomPxPerSec, centerPadPx, isPlaying]);
+
+  const handleLaneScroll = () => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    if (programmaticScrollRef.current) {
+      programmaticScrollRef.current = false;
+      return;
+    }
+    userScrollLockRef.current = performance.now() + 200;
+    const nextTime = Math.max(0, Math.min(timelineSpan, el.scrollLeft / zoomPxPerSec));
+    if (Math.abs(nextTime - playheadTime) > 0.008) {
+      onSeek(Number(nextTime.toFixed(3)));
+    }
+  };
 
   const majorStep = zoomPxPerSec >= 90 ? 1 : zoomPxPerSec >= 45 ? 2 : 5;
   const ticks: number[] = [];
   for (let t = 0; t <= timelineSpan; t += majorStep) {
     ticks.push(t);
   }
+  const subStep = majorStep / 2;
+  const subTicks: number[] = [];
+  for (let t = subStep; t <= timelineSpan; t += majorStep) {
+    subTicks.push(Number(t.toFixed(3)));
+  }
 
   const timeFromClientX = (clientX: number): number => {
     const el = scrollContainerRef.current;
     if (!el) return 0;
     const rect = el.getBoundingClientRect();
-    const x = clientX - rect.left + el.scrollLeft;
+    const x = clientX - rect.left + el.scrollLeft - centerPadPx;
     return Math.max(0, x / zoomPxPerSec);
   };
 
   const handleRulerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
     const seek = (clientX: number) => {
-      onSeek(timeFromClientX(clientX));
+      userScrollLockRef.current = 0;
+      onSeek(Number(Math.min(timelineSpan, timeFromClientX(clientX)).toFixed(3)));
     };
     seek(e.clientX);
     const onMove = (ev: PointerEvent) => seek(ev.clientX);
@@ -725,9 +787,15 @@ export const Timeline: React.FC<TimelineProps> = ({
                   type="button"
                   onClick={onToggleSidebar}
                   title={`${track.name} — tap to expand`}
-                  className="h-13 w-full flex items-center justify-center hover:bg-white/5 cursor-pointer"
+                  className={`${
+                    track.type === 'video' ? 'h-14 lg:h-16' : 'h-11 lg:h-12'
+                  } w-full flex items-center justify-center hover:bg-white/5 cursor-pointer`}
                 >
-                  <span className={`w-1.5 h-8 rounded-full ${TRACK_BAR_COLORS[track.type]}`} />
+                  <span
+                    className={`w-1.5 ${
+                      track.type === 'video' ? 'h-9' : 'h-6'
+                    } rounded-full ${TRACK_BAR_COLORS[track.type]}`}
+                  />
                 </button>
               ))}
             </div>
@@ -771,79 +839,111 @@ export const Timeline: React.FC<TimelineProps> = ({
           </div>
         )}
 
-        {/* Scrollable Time Ruler + Track Lanes */}
-        <div
-          ref={scrollContainerRef}
-          onClick={() => onSelectClip(null)}
-          className="flex-1 overflow-x-auto overflow-y-auto relative bg-[#0B0D11]"
-        >
-          <div className="relative min-h-full" style={{ width: `${canvasWidthPx}px` }}>
-            {/* Sticky Time Ruler */}
-            <div
-              onPointerDown={handleRulerPointerDown}
-              className="sticky top-0 z-20 h-7 bg-[#11141B] border-b border-white/10 cursor-pointer touch-none"
-            >
-              {ticks.map((t) => (
-                <div
-                  key={t}
-                  className="absolute top-0 bottom-0 border-l border-white/15 pl-1.5 flex items-center"
-                  style={{ left: `${t * zoomPxPerSec}px` }}
-                >
-                  <span className="text-[10px] font-mono-tabular text-slate-400">
-                    {formatTimecode(t).slice(0, 5)}
-                  </span>
-                </div>
-              ))}
-            </div>
-
-            {/* Track Lanes */}
-            <div className="divide-y divide-white/[0.05]">
-              {project.tracks.map((track) => {
-                const laneClips = project.clips.filter((c) => c.trackId === track.id);
-                return (
+        {/* Scrollable KineMaster Viewport + Fixed Center Red Playhead */}
+        <div className="flex-1 relative min-w-0 overflow-hidden bg-[#0B0D11]">
+          <div
+            ref={scrollContainerRef}
+            onScroll={handleLaneScroll}
+            onClick={() => onSelectClip(null)}
+            className="w-full h-full overflow-x-auto overflow-y-auto relative"
+          >
+            <div className="relative min-h-full" style={{ width: `${totalContentWidthPx}px` }}>
+              {/* Sticky KineMaster Time Ruler with Major & Half-Step Ticks */}
+              <div
+                onPointerDown={handleRulerPointerDown}
+                className="sticky top-0 z-20 h-7 bg-[#11141B] border-b border-white/10 cursor-pointer touch-none"
+              >
+                {ticks.map((t) => (
                   <div
-                    key={track.id}
-                    onDragOver={(e) => e.preventDefault()}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      const assetId = e.dataTransfer.getData('application/nova-asset-id');
-                      if (assetId) {
-                        onDropAssetOnTrack(assetId, track.id, timeFromClientX(e.clientX));
-                      }
-                    }}
-                    className={`h-13 relative ${track.locked ? 'opacity-70' : ''}`}
+                    key={t}
+                    className="absolute top-0 bottom-0 flex flex-col justify-between"
+                    style={{ left: `${centerPadPx + t * zoomPxPerSec}px` }}
                   >
-                    {laneClips.map((clip) => {
-                      const asset = clip.assetId ? assetsMap.get(clip.assetId) : undefined;
-                      const isSelected = clip.id === selectedClipId;
-                      const isTrimmingLeft =
-                        activeTrim?.clipId === clip.id && activeTrim.mode === 'trim-left';
-                      const isTrimmingRight =
-                        activeTrim?.clipId === clip.id && activeTrim.mode === 'trim-right';
-                      const isTrimming = isTrimmingLeft || isTrimmingRight;
-                      const leftPx = clip.startTime * zoomPxPerSec;
-                      const rawWidthPx = Math.max(24, clip.duration * zoomPxPerSec);
-                      // Small 1px cut gap on each side so adjacent clip boundaries never blend together
-                      const displayLeftPx = leftPx + 1;
-                      const displayWidthPx = Math.max(22, rawWidthPx - 2);
+                    <span className="text-[10px] font-bold font-mono-tabular text-slate-300 pl-1 pt-0.5 leading-none whitespace-nowrap">
+                      {formatTimecode(t).slice(0, 5)}
+                    </span>
+                    <span className="w-[1.5px] h-2.5 bg-slate-400/60" />
+                  </div>
+                ))}
+                {subTicks.map((t) => (
+                  <div
+                    key={`sub-${t}`}
+                    className="absolute bottom-0 w-px h-1.5 bg-slate-500/45"
+                    style={{ left: `${centerPadPx + t * zoomPxPerSec}px` }}
+                  />
+                ))}
+                {/* Origin Start Marker dot */}
+                <span
+                  className="absolute bottom-0 w-1 h-2.5 bg-amber-400/80 rounded-t-sm"
+                  style={{ left: `${centerPadPx}px` }}
+                />
+              </div>
 
-                      return (
-                        <div
-                          key={clip.id}
-                          onPointerDown={(e) => startDragClip(e, clip, 'move')}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSelectClip(clip.id);
-                          }}
-                          style={{ left: `${displayLeftPx}px`, width: `${displayWidthPx}px` }}
-                          className={`absolute top-1.5 bottom-1.5 rounded-[6px] cursor-grab active:cursor-grabbing touch-none transition-shadow ${
-                            TRACK_COLORS[track.type]
-                          } ${
-                            isSelected
-                              ? '!border-white ring-2 ring-white/90 shadow-[0_0_0_2px_rgba(0,0,0,0.75),0_4px_14px_rgba(0,0,0,0.6)] z-20'
-                              : 'shadow-[0_0_0_1px_rgba(0,0,0,0.65)] hover:border-white/75 z-10'
-                          }`}
-                        >
+              {/* Subtle KineMaster Vertical Background Grid Lines */}
+              <div className="pointer-events-none absolute top-7 bottom-0 left-0 right-0 z-0">
+                {ticks.map((t) => (
+                  <div
+                    key={`grid-${t}`}
+                    className="absolute top-0 bottom-0 w-px bg-white/[0.04]"
+                    style={{ left: `${centerPadPx + t * zoomPxPerSec}px` }}
+                  />
+                ))}
+              </div>
+
+              {/* Track Lanes */}
+              <div className="relative z-10 divide-y divide-white/[0.05]">
+                {project.tracks.map((track) => {
+                  const isMainVideo = track.type === 'video';
+                  const laneClips = project.clips
+                    .filter((c) => c.trackId === track.id)
+                    .sort((a, b) => a.startTime - b.startTime);
+
+                  return (
+                    <div
+                      key={track.id}
+                      onDragOver={(e) => e.preventDefault()}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        const assetId = e.dataTransfer.getData('application/nova-asset-id');
+                        if (assetId) {
+                          onDropAssetOnTrack(assetId, track.id, timeFromClientX(e.clientX));
+                        }
+                      }}
+                      className={`${isMainVideo ? 'h-14 lg:h-16' : 'h-11 lg:h-12'} relative ${
+                        track.locked ? 'opacity-70' : ''
+                      }`}
+                    >
+                      {laneClips.map((clip) => {
+                        const asset = clip.assetId ? assetsMap.get(clip.assetId) : undefined;
+                        const isSelected = clip.id === selectedClipId;
+                        const isTrimmingLeft =
+                          activeTrim?.clipId === clip.id && activeTrim.mode === 'trim-left';
+                        const isTrimmingRight =
+                          activeTrim?.clipId === clip.id && activeTrim.mode === 'trim-right';
+                        const isTrimming = isTrimmingLeft || isTrimmingRight;
+                        const leftPx = centerPadPx + clip.startTime * zoomPxPerSec;
+                        const rawWidthPx = Math.max(24, clip.duration * zoomPxPerSec);
+                        // Small 1px cut gap on each side so adjacent clip boundaries never blend together
+                        const displayLeftPx = leftPx + 1;
+                        const displayWidthPx = Math.max(22, rawWidthPx - 2);
+
+                        return (
+                          <div
+                            key={clip.id}
+                            onPointerDown={(e) => startDragClip(e, clip, 'move')}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectClip(clip.id);
+                            }}
+                            style={{ left: `${displayLeftPx}px`, width: `${displayWidthPx}px` }}
+                            className={`absolute top-1 bottom-1 rounded-[6px] cursor-grab active:cursor-grabbing touch-none transition-shadow ${
+                              TRACK_COLORS[track.type]
+                            } ${
+                              isSelected
+                                ? '!border-amber-400 ring-2 ring-amber-400/90 shadow-[0_0_0_2px_rgba(0,0,0,0.75),0_4px_14px_rgba(0,0,0,0.6)] z-20'
+                                : 'shadow-[0_0_0_1px_rgba(0,0,0,0.65)] hover:border-white/75 z-10'
+                            }`}
+                          >
                           {/* Floating Live Duration Badge While Trimming */}
                           {isTrimming && (
                             <div className="pointer-events-none absolute -top-6 left-1/2 -translate-x-1/2 z-40 rounded bg-white px-1.5 py-0.5 text-[10px] font-bold font-mono-tabular text-[#0B0D11] shadow-[0_2px_10px_rgba(0,0,0,0.65)] whitespace-nowrap">
@@ -997,26 +1097,72 @@ export const Timeline: React.FC<TimelineProps> = ({
                         </div>
                       );
                     })}
-                  </div>
-                );
-              })}
-            </div>
 
-            {/* Snap Alignment Guide Line */}
-            {snapGuideTime !== null && (
-              <div
-                className="absolute top-0 bottom-0 w-px bg-sky-400 z-20 pointer-events-none"
-                style={{ left: `${snapGuideTime * zoomPxPerSec}px` }}
-              />
-            )}
+                      {/* KineMaster Transition Boxes on Main Video Cut Seams */}
+                      {isMainVideo &&
+                        laneClips.slice(0, -1).map((prevClip, idx) => {
+                          const nextClip = laneClips[idx + 1];
+                          const gap = nextClip.startTime - (prevClip.startTime + prevClip.duration);
+                          if (gap > 0.15 || gap < -0.15) return null;
+                          const hasTx = nextClip.transitionIn.type !== 'none';
+                          return (
+                            <button
+                              key={`tx-${prevClip.id}-${nextClip.id}`}
+                              type="button"
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectClip(nextClip.id);
+                                onSeek(nextClip.startTime);
+                                onSelectTransitionSlot?.(nextClip.id);
+                              }}
+                              title={
+                                hasTx
+                                  ? `Transition: ${nextClip.transitionIn.type} (tap to edit)`
+                                  : 'Add transition between clips'
+                              }
+                              aria-label={hasTx ? 'Edit transition' : 'Add transition'}
+                              style={{ left: `${centerPadPx + nextClip.startTime * zoomPxPerSec}px` }}
+                              className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 z-30 w-5 h-5 sm:w-6 sm:h-6 rounded-[5px] flex items-center justify-center shadow-[0_2px_8px_rgba(0,0,0,0.65)] cursor-pointer transition-transform hover:scale-110 active:scale-95 ${
+                                hasTx
+                                  ? 'bg-amber-400 text-[#0B0D11] border border-white'
+                                  : 'bg-white text-[#0B0D11] border border-slate-400/80'
+                              }`}
+                            >
+                              {hasTx ? (
+                                <span className="text-[9px] font-black leading-none">◆</span>
+                              ) : (
+                                <span className="flex items-center gap-[2px] pointer-events-none">
+                                  <span className="w-1 h-2.5 bg-[#0B0D11] rounded-[1px]" />
+                                  <span className="w-[1px] h-3.5 bg-slate-500" />
+                                  <span className="w-1 h-2.5 bg-[#0B0D11] rounded-[1px]" />
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                    </div>
+                  );
+                })}
+              </div>
 
-            {/* Playhead Needle */}
-            <div
-              className="absolute top-0 bottom-0 w-[1.5px] bg-amber-400 z-30 pointer-events-none"
-              style={{ left: `${playheadTime * zoomPxPerSec}px` }}
-            >
-              <div className="w-2.5 h-3 -ml-[4.5px] bg-amber-400 rounded-b-sm" />
+              {/* Snap Alignment Guide Line */}
+              {snapGuideTime !== null && (
+                <div
+                  className="absolute top-0 bottom-0 w-px bg-sky-400 z-20 pointer-events-none"
+                  style={{ left: `${centerPadPx + snapGuideTime * zoomPxPerSec}px` }}
+                />
+              )}
             </div>
+          </div>
+
+          {/* KineMaster Iconic Fixed Center Red Playhead Needle + Live Timecode Cap */}
+          <div className="pointer-events-none absolute top-0 bottom-0 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center">
+            <div className="clip-label-light bg-red-500 text-[9px] font-bold font-mono-tabular px-1.5 py-[2px] rounded-b-[4px] shadow-[0_2px_8px_rgba(239,68,68,0.55)] leading-none whitespace-nowrap">
+              {formatTimecode(playheadTime).slice(0, 8)}
+            </div>
+            <div className="w-0 h-0 border-l-[4px] border-r-[4px] border-t-[4px] border-l-transparent border-r-transparent border-t-red-500" />
+            <div className="flex-1 w-[2px] bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.55)]" />
           </div>
         </div>
       </div>
@@ -1029,7 +1175,11 @@ const TrackHeaderRow: React.FC<{
   onToggleProp: (trackId: string, prop: 'muted' | 'hidden' | 'locked') => void;
   onQuickAdd?: () => void;
 }> = ({ track, onToggleProp, onQuickAdd }) => (
-  <div className="h-13 px-1.5 sm:px-2 flex items-center justify-between gap-0.5 sm:gap-1">
+  <div
+    className={`${
+      track.type === 'video' ? 'h-14 lg:h-16' : 'h-11 lg:h-12'
+    } px-1.5 sm:px-2 flex items-center justify-between gap-0.5 sm:gap-1`}
+  >
     <div className="flex items-center gap-1.5 min-w-0">
       <span className={`w-1 h-5 rounded-full shrink-0 ${TRACK_BAR_COLORS[track.type]}`} />
       <span className="text-[10px] sm:text-[11px] font-medium text-slate-300 truncate">
