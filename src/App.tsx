@@ -70,6 +70,7 @@ import {
   saveProjectToDB,
 } from './utils/storage';
 import {
+  MIN_CLIP_DUR,
   applyMagneticClipUpdate,
   applyMagneticDelete,
   applyMagneticDuplicate,
@@ -512,7 +513,7 @@ export default function App() {
           kind: 'audio',
           name: asset.name,
           startTime: Number(playheadTime.toFixed(2)),
-          duration: Math.max(0.5, Number(asset.duration.toFixed(2))),
+          duration: Math.max(MIN_CLIP_DUR, Number(asset.duration.toFixed(2))),
           sourceOffset: 0,
           sourceDuration: asset.duration,
           speed: 1,
@@ -566,7 +567,7 @@ export default function App() {
         kind: asset.kind,
         name: asset.name,
         startTime: Number(insertTime.toFixed(2)),
-        duration: Math.max(0.5, Number(asset.duration.toFixed(2))),
+        duration: Math.max(MIN_CLIP_DUR, Number(asset.duration.toFixed(2))),
         sourceOffset: 0,
         sourceDuration: asset.duration,
         speed: 1,
@@ -857,7 +858,7 @@ export default function App() {
               ? overlayCursor
               : audioCursor;
 
-        const dur = Math.max(0.5, Number(asset.duration.toFixed(2)));
+        const dur = Math.max(MIN_CLIP_DUR, Number(asset.duration.toFixed(2)));
         newClips.push({
           id: uid('clip'),
           trackId: destTrack.id,
@@ -924,10 +925,15 @@ export default function App() {
       const clip =
         (targetId ? project.clips.find((c) => c.id === targetId) : selectedClip) ||
         project.clips.find(
-          (c) => playheadTime > c.startTime + 0.2 && playheadTime < c.startTime + c.duration - 0.2
+          (c) =>
+            playheadTime > c.startTime + MIN_CLIP_DUR &&
+            playheadTime < c.startTime + c.duration - MIN_CLIP_DUR
         );
       if (!clip) return;
-      if (playheadTime <= clip.startTime + 0.2 || playheadTime >= clip.startTime + clip.duration - 0.2) {
+      if (
+        playheadTime <= clip.startTime + MIN_CLIP_DUR ||
+        playheadTime >= clip.startTime + clip.duration - MIN_CLIP_DUR
+      ) {
         return;
       }
 
@@ -1196,7 +1202,7 @@ export default function App() {
           kind: 'text',
           name: `Sub ${idx + 1}`,
           startTime: Number((clip.startTime + Math.max(0, cue.startSec)).toFixed(2)),
-          duration: Math.max(0.4, Number((cue.endSec - cue.startSec).toFixed(2))),
+          duration: Math.max(MIN_CLIP_DUR, Number((cue.endSec - cue.startSec).toFixed(2))),
           sourceOffset: 0,
           sourceDuration: 10,
           speed: 1,
@@ -1412,7 +1418,7 @@ export default function App() {
                 kind: 'audio',
                 name: asset.name,
                 startTime: Number(audioCursor.toFixed(2)),
-                duration: Math.max(0.5, Number(asset.duration.toFixed(2))),
+                duration: Math.max(MIN_CLIP_DUR, Number(asset.duration.toFixed(2))),
                 sourceOffset: 0,
                 sourceDuration: asset.duration,
                 speed: 1,
@@ -1438,7 +1444,7 @@ export default function App() {
                 kind: asset.kind,
                 name: asset.name,
                 startTime: Number(videoCursor.toFixed(2)),
-                duration: Math.max(0.5, Number(asset.duration.toFixed(2))),
+                duration: Math.max(MIN_CLIP_DUR, Number(asset.duration.toFixed(2))),
                 sourceOffset: 0,
                 sourceDuration: asset.duration,
                 speed: 1,

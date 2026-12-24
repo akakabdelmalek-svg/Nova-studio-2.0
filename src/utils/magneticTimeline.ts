@@ -1,6 +1,6 @@
 import { ProjectState, TimelineClip } from '../types/studio';
 
-const MIN_CLIP_DUR = 0.25;
+export const MIN_CLIP_DUR = 0.05;
 const round3 = (n: number) => Number(n.toFixed(3));
 
 /**
@@ -134,7 +134,7 @@ export function applyMagneticClipUpdate(
 
   // Secondary layer clip: prevent pushing past the end of the main storyline into empty space
   const mainEnd = getMainTrackDuration(prev);
-  const maxAllowedStart = mainEnd > 0 ? Math.max(0, mainEnd - 0.25) : Math.max(0, updated.startTime);
+  const maxAllowedStart = mainEnd > 0 ? Math.max(0, mainEnd - MIN_CLIP_DUR) : Math.max(0, updated.startTime);
   const clampedStart = round3(Math.min(maxAllowedStart, Math.max(0, updated.startTime)));
 
   return {

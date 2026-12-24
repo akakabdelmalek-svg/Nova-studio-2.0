@@ -1,9 +1,19 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
+  ChevronFirst,
+  ChevronLast,
   Crosshair,
   Grid,
   Maximize2,
+  Minimize2,
+  Pause,
+  Play,
   PlusCircle,
+  Repeat,
+  SkipBack,
+  SkipForward,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { MediaAsset, ProjectState, TimelineClip } from '../types/studio';
 import {
@@ -13,7 +23,7 @@ import {
   measureClipLocalBounds,
   renderCompositionFrame,
 } from '../utils/canvasRenderer';
-import { ASPECT_RATIO_DIMENSIONS } from '../utils/defaults';
+import { ASPECT_RATIO_DIMENSIONS, formatTimecode } from '../utils/defaults';
 
 interface ProgramMonitorProps {
   project: ProjectState;
@@ -71,6 +81,11 @@ export const ProgramMonitor: React.FC<ProgramMonitorProps> = ({
   const stageWrapRef = useRef<HTMLDivElement>(null);
   const [showGuides, setShowGuides] = useState(false);
   const [stageBox, setStageBox] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [fsControlsVisible, setFsControlsVisible] = useState(true);
+  const [hoverTime, setHoverTime] = useState<number | null>(null);
+  const [isScrubbingFs, setIsScrubbingFs] = useState(false);
+  const hideTimerRef = useRef<number | null>(null);
   const dragStateRef = useRef<{
     clipId: string;
     mode: 'position' | 'pivot';
@@ -129,10 +144,69 @@ export const ProgramMonitor: React.FC<ProgramMonitorProps> = ({
     };
   }, []);
 
+  const clearHideTimer = useCallback(() => {
+    if (hideTimerRef.current !== null) {
+      window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+  }, []);
+
+  const wakeFsControls = useCallback(() => {
+    setFsControlsVisible(true);
+    clearHideTimer();
+    if (isPlaying && !isScrubbingFs) {
+      hideTimerRef.current = window.setTimeout(() => {
+        setFsControlsVisible(false);
+      }, 2800);
+    }
+  }, [clearHideTimer, isPlaying, isScrubbingFs]);
+
+  useEffect(() => {
+    const syncFs = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      const fsEl = document.fullscreenElement || doc.webkitFullscreenElement || null;
+      const active = Boolean(fsEl && stageRef.current && (fsEl === stageRef.current || fsEl.contains(stageRef.current)));
+      setIsFullscreen(active);
+      if (active) {
+        setFsControlsVisible(true);
+      } else {
+        clearHideTimer();
+        setHoverTime(null);
+        setIsScrubbingFs(false);
+      }
+      const el = stageWrapRef.current;
+      if (el) {
+        window.requestAnimationFrame(() => {
+          const r = el.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) {
+            setStageBox({ w: r.width, h: r.height });
+          }
+        });
+      }
+    };
+    document.addEventListener('fullscreenchange', syncFs);
+    document.addEventListener('webkitfullscreenchange', syncFs);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFs);
+      document.removeEventListener('webkitfullscreenchange', syncFs);
+      clearHideTimer();
+    };
+  }, [clearHideTimer]);
+
+  useEffect(() => {
+    if (!isFullscreen) return;
+    if (!isPlaying || isScrubbingFs) {
+      setFsControlsVisible(true);
+      clearHideTimer();
+    } else {
+      wakeFsControls();
+    }
+  }, [isFullscreen, isPlaying, isScrubbingFs, clearHideTimer, wakeFsControls]);
+
   const fittedStyle = (() => {
     const targetAspect = dims.width / dims.height;
 
-    if (isPortraitMobile) {
+    if (isPortraitMobile && !isFullscreen) {
       const availW = stageBox.w > 0 ? stageBox.w : Math.max(200, (typeof window !== 'undefined' ? window.innerWidth : 360) - 12);
       const maxH = Math.max(120, Math.floor(viewportH * 0.40));
       let w = Math.floor(availW);
@@ -409,22 +483,41 @@ export const ProgramMonitor: React.FC<ProgramMonitorProps> = ({
   };
 
   const toggleFullscreen = () => {
-    const el = stageRef.current;
+    const el = stageRef.current as (HTMLElement & { webkitRequestFullscreen?: () => Promise<void> | void }) | null;
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
     if (!el) return;
-    if (!document.fullscreenElement) {
-      void el.requestFullscreen?.().catch(() => {});
+    if (!document.fullscreenElement && !doc.webkitFullscreenElement) {
+      const req = el.requestFullscreen?.() ?? el.webkitRequestFullscreen?.();
+      if (req && typeof (req as Promise<void>).catch === 'function') {
+        void (req as Promise<void>).catch(() => {});
+      }
     } else {
-      void document.exitFullscreen?.().catch(() => {});
+      const exit = document.exitFullscreen?.() ?? doc.webkitExitFullscreen?.();
+      if (exit && typeof (exit as Promise<void>).catch === 'function') {
+        void (exit as Promise<void>).catch(() => {});
+      }
     }
   };
+
+  const progressPct =
+    totalDuration > 0 ? Math.max(0, Math.min(100, (playheadTime / totalDuration) * 100)) : 0;
 
   return (
     <section
       ref={stageRef}
-      className="relative w-full sm:flex-1 min-w-0 sm:min-h-0 sm:h-full bg-[#0B0D11] flex flex-col items-center justify-center px-1.5 py-1.5 sm:px-2 sm:py-1.5 lg:px-3 lg:py-2 select-none overflow-hidden"
+      onPointerMove={isFullscreen ? wakeFsControls : undefined}
+      onPointerDown={isFullscreen ? wakeFsControls : undefined}
+      className={`relative w-full sm:flex-1 min-w-0 sm:min-h-0 sm:h-full flex flex-col items-center justify-center select-none overflow-hidden ${
+        isFullscreen
+          ? '!bg-black !p-0 !h-full !w-full'
+          : 'bg-[#0B0D11] px-1.5 py-1.5 sm:px-2 sm:py-1.5 lg:px-3 lg:py-2'
+      }`}
     >
-      {/* Desktop Top Monitor Bar */}
-      <div className="hidden lg:flex w-full items-center justify-between text-xs text-slate-400 px-1 pb-1.5 shrink-0 gap-2">
+      {/* Desktop Top Monitor Bar (hidden in fullscreen) */}
+      <div className={`${isFullscreen ? 'hidden' : 'hidden lg:flex'} w-full items-center justify-between text-xs text-slate-400 px-1 pb-1.5 shrink-0 gap-2`}>
         <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
           <span className="font-medium text-slate-200 truncate">{project.name}</span>
           <span className="hidden sm:inline" aria-hidden="true">·</span>
@@ -482,8 +575,8 @@ export const ProgramMonitor: React.FC<ProgramMonitorProps> = ({
         </div>
       </div>
 
-      {/* Mobile/Tablet Floating Corner Monitor Controls (maximizes preview height) */}
-      <div className="lg:hidden absolute top-1.5 right-1.5 z-20 flex items-center gap-1">
+      {/* Mobile/Tablet Floating Corner Monitor Controls (hidden in fullscreen where dedicated overlay shows) */}
+      <div className={`${isFullscreen ? 'hidden' : 'lg:hidden'} absolute top-1.5 right-1.5 z-20 flex items-center gap-1`}>
         {isPickingTrackTarget && (
           <button
             type="button"
@@ -518,14 +611,20 @@ export const ProgramMonitor: React.FC<ProgramMonitorProps> = ({
         </button>
       </div>
 
-      {/* Aspect-Fitted Canvas Stage (tight wrap on portrait mobile, full middle stage on sm+) */}
+      {/* Aspect-Fitted Canvas Stage (tight wrap on portrait mobile, full middle stage on sm+, full viewport in fullscreen) */}
       <div
         ref={stageWrapRef}
-        className="w-full sm:flex-1 min-w-0 sm:min-h-0 flex items-center justify-center overflow-hidden"
+        className={`w-full min-w-0 flex items-center justify-center overflow-hidden ${
+          isFullscreen ? 'flex-1 h-full min-h-0' : 'sm:flex-1 sm:min-h-0'
+        }`}
       >
         <div
-          className={`relative shrink-0 flex items-center justify-center rounded-lg overflow-hidden border bg-black shadow-2xl ${
-            isPickingTrackTarget ? 'border-sky-400 ring-2 ring-sky-500/40' : 'border-white/15'
+          className={`relative shrink-0 flex items-center justify-center overflow-hidden bg-black ${
+            isFullscreen
+              ? 'border-0 rounded-none'
+              : `rounded-lg border shadow-2xl ${
+                  isPickingTrackTarget ? 'border-sky-400 ring-2 ring-sky-500/40' : 'border-white/15'
+                }`
           }`}
           style={fittedStyle}
         >
@@ -543,6 +642,239 @@ export const ProgramMonitor: React.FC<ProgramMonitorProps> = ({
           />
         </div>
       </div>
+
+      {/* Fullscreen Top Overlay Bar (project info, guides, exit fullscreen) */}
+      {isFullscreen && (
+        <div
+          className={`absolute inset-x-0 top-0 z-30 flex items-center justify-between gap-3 px-4 py-3 bg-gradient-to-b from-black/80 via-black/35 to-transparent transition-opacity duration-200 ${
+            fsControlsVisible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0 text-white text-xs sm:text-sm">
+            <span className="font-semibold truncate">{project.name}</span>
+            <span className="hidden sm:inline text-white/50">·</span>
+            <span className="hidden sm:inline font-mono-tabular text-white/75 text-xs shrink-0">
+              {dims.width}×{dims.height}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowGuides((v) => !v)}
+              title="Toggle Guides"
+              aria-label="Toggle Guides"
+              className={`p-2 rounded-full transition-colors cursor-pointer ${
+                showGuides
+                  ? 'bg-amber-500 text-[#0B0D11]'
+                  : 'bg-black/45 text-white hover:bg-white/20'
+              }`}
+            >
+              <Grid className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              title="Exit Fullscreen (Esc)"
+              aria-label="Exit Fullscreen"
+              className="p-2 rounded-full bg-black/45 text-white hover:bg-white/20 transition-colors cursor-pointer"
+            >
+              <Minimize2 className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Fullscreen YouTube-Style Bottom Transport & Timeline Scrubber Bar */}
+      {isFullscreen && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className={`absolute inset-x-0 bottom-0 z-30 flex flex-col gap-2 px-3 sm:px-6 pt-12 pb-3 sm:pb-5 pb-safe bg-gradient-to-t from-black/90 via-black/55 to-transparent transition-opacity duration-200 ${
+            fsControlsVisible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+          }`}
+        >
+          {/* YouTube-Style Scrub Progress Bar */}
+          <div
+            className="group relative w-full h-6 flex items-center cursor-pointer touch-none"
+            onPointerMove={(e) => {
+              const r = e.currentTarget.getBoundingClientRect();
+              const ratio = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)));
+              setHoverTime(ratio * totalDuration);
+            }}
+            onPointerLeave={() => {
+              if (!isScrubbingFs) setHoverTime(null);
+            }}
+          >
+            {/* Floating Hover / Scrub Time Tooltip */}
+            {hoverTime !== null && totalDuration > 0 && (
+              <span
+                style={{
+                  left: `${Math.max(5, Math.min(95, (hoverTime / totalDuration) * 100))}%`,
+                }}
+                className="pointer-events-none absolute -top-6 -translate-x-1/2 rounded bg-black/85 border border-white/15 px-1.5 py-0.5 text-[10px] font-mono-tabular font-semibold text-white whitespace-nowrap shadow"
+              >
+                {formatTimecode(hoverTime)}
+              </span>
+            )}
+
+            {/* Track Background */}
+            <div className="relative w-full h-1.5 group-hover:h-2 transition-all rounded-full bg-white/30 overflow-hidden">
+              <div
+                className="absolute inset-y-0 left-0 bg-amber-500 rounded-full"
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
+
+            {/* Scrubber Thumb Dot */}
+            <div
+              className="pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-full bg-amber-400 border-2 border-white shadow-[0_0_8px_rgba(0,0,0,0.65)] transition-transform group-hover:scale-110"
+              style={{ left: `${progressPct}%` }}
+            />
+
+            {/* Accessible Native Range Input for Click/Drag/Touch/Keyboard Seeking */}
+            <input
+              type="range"
+              min={0}
+              max={Math.max(0.05, totalDuration)}
+              step={0.01}
+              value={Math.min(playheadTime, Math.max(0.05, totalDuration))}
+              onPointerDown={() => {
+                setIsScrubbingFs(true);
+                clearHideTimer();
+              }}
+              onPointerUp={() => {
+                setIsScrubbingFs(false);
+                wakeFsControls();
+              }}
+              onChange={(e) => {
+                const nextT = Math.max(0, Math.min(totalDuration, parseFloat(e.target.value)));
+                setHoverTime(nextT);
+                onSeek(nextT);
+              }}
+              aria-label="Seek video playback"
+              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer touch-none"
+            />
+          </div>
+
+          {/* Mobile Timecode Row under scrubber (matches mobile YouTube) */}
+          <div className="flex sm:hidden items-center justify-between text-[11px] font-mono-tabular -mt-1 px-0.5">
+            <span className="font-semibold text-amber-400">{formatTimecode(playheadTime)}</span>
+            <span className="text-white/80">{formatTimecode(totalDuration)}</span>
+          </div>
+
+          {/* Fullscreen Transport Control Buttons Row */}
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-0.5 sm:gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={() => onSeek(0)}
+                title="Jump to Start (Home)"
+                aria-label="Jump to Start"
+                className="p-1.5 sm:p-2 rounded-full text-white/90 hover:text-white hover:bg-white/15 cursor-pointer shrink-0"
+              >
+                <ChevronFirst className="w-4 h-4 sm:w-5 sm:h-5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onStepFrame(-1)}
+                title="Step Back 1 Frame (Left Arrow)"
+                aria-label="Step Back 1 Frame"
+                className="p-1.5 sm:p-2 rounded-full text-white/90 hover:text-white hover:bg-white/15 cursor-pointer shrink-0"
+              >
+                <SkipBack className="w-4 h-4 sm:w-5 sm:h-5" />
+              </button>
+              <button
+                type="button"
+                onClick={onTogglePlay}
+                title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
+                aria-label={isPlaying ? 'Pause' : 'Play'}
+                className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-amber-500 hover:bg-amber-400 active:scale-95 text-[#0B0D11] flex items-center justify-center shadow-lg cursor-pointer shrink-0 transition-transform mx-0.5"
+              >
+                {isPlaying ? (
+                  <Pause className="w-5 h-5 fill-current" />
+                ) : (
+                  <Play className="w-5 h-5 fill-current ml-0.5" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => onStepFrame(1)}
+                title="Step Forward 1 Frame (Right Arrow)"
+                aria-label="Step Forward 1 Frame"
+                className="p-1.5 sm:p-2 rounded-full text-white/90 hover:text-white hover:bg-white/15 cursor-pointer shrink-0"
+              >
+                <SkipForward className="w-4 h-4 sm:w-5 sm:h-5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onSeek(totalDuration)}
+                title="Jump to End (End)"
+                aria-label="Jump to End"
+                className="p-1.5 sm:p-2 rounded-full text-white/90 hover:text-white hover:bg-white/15 cursor-pointer shrink-0"
+              >
+                <ChevronLast className="w-4 h-4 sm:w-5 sm:h-5" />
+              </button>
+
+              <div className="hidden sm:flex items-center gap-1 text-xs font-mono-tabular text-white whitespace-nowrap pl-2 shrink-0">
+                <span className="font-semibold text-amber-400">{formatTimecode(playheadTime)}</span>
+                <span className="text-white/50">/</span>
+                <span className="text-white/80">{formatTimecode(totalDuration)}</span>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={onToggleLoop}
+                title="Toggle Loop Playback"
+                aria-label="Toggle Loop Playback"
+                className={`p-1.5 sm:p-2 rounded-full transition-colors cursor-pointer ${
+                  isLooping
+                    ? 'bg-amber-500/25 text-amber-400'
+                    : 'text-white/85 hover:text-white hover:bg-white/15'
+                }`}
+              >
+                <Repeat className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={onToggleMute}
+                title={masterMuted ? 'Unmute' : 'Mute'}
+                aria-label={masterMuted ? 'Unmute' : 'Mute'}
+                className="p-1.5 sm:p-2 rounded-full text-white/85 hover:text-white hover:bg-white/15 cursor-pointer"
+              >
+                {masterMuted || masterVolume === 0 ? (
+                  <VolumeX className="w-4 h-4 text-rose-400" />
+                ) : (
+                  <Volume2 className="w-4 h-4" />
+                )}
+              </button>
+
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={masterMuted ? 0 : masterVolume}
+                onChange={(e) => onChangeVolume(parseFloat(e.target.value))}
+                aria-label="Fullscreen volume"
+                className="studio-slider hidden sm:block w-20"
+              />
+
+              <button
+                type="button"
+                onClick={toggleFullscreen}
+                title="Exit Fullscreen (Esc)"
+                aria-label="Exit Fullscreen"
+                className="p-1.5 sm:p-2 rounded-full text-white/90 hover:text-white hover:bg-white/15 cursor-pointer"
+              >
+                <Minimize2 className="w-4 h-4 sm:w-5 sm:h-5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 };

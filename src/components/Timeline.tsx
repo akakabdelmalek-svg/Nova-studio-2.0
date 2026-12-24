@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { MediaAsset, ProjectState, TimelineClip, Track, TrackType } from '../types/studio';
 import { formatTimecode } from '../utils/defaults';
+import { MIN_CLIP_DUR } from '../utils/magneticTimeline';
 
 interface TimelineProps {
   project: ProjectState;
@@ -465,10 +466,10 @@ export const Timeline: React.FC<TimelineProps> = ({
       } else if (mode === 'trim-left') {
         if (isMainVideo) {
           // Magnetic trim-left: shorten/extend duration and ripple whole timeline cleanly (zero gap!)
-          const maxDelta = origDur - 0.25;
+          const maxDelta = origDur - MIN_CLIP_DUR;
           const minDelta = clip.kind === 'video' ? -origOffset / Math.max(0.25, clip.speed) : -Math.max(origDur, 60);
           const actualDt = Math.max(minDelta, Math.min(maxDelta, dt));
-          const newDur = Math.max(0.25, Number((origDur - actualDt).toFixed(3)));
+          const newDur = Math.max(MIN_CLIP_DUR, Number((origDur - actualDt).toFixed(3)));
           setSnapGuideTime(null);
           setActiveTrim({ clipId: clip.id, mode: 'trim-left', duration: newDur });
           onUpdateClip(
@@ -483,7 +484,7 @@ export const Timeline: React.FC<TimelineProps> = ({
           return;
         }
 
-        const maxDelta = origDur - 0.25;
+        const maxDelta = origDur - MIN_CLIP_DUR;
         const minDelta = -origStart;
         const clampedDt = Math.max(minDelta, Math.min(maxDelta, dt));
         const rawNewStart = origStart + clampedDt;
@@ -504,10 +505,10 @@ export const Timeline: React.FC<TimelineProps> = ({
           false
         );
       } else {
-        const rawNewEnd = Math.max(origStart + 0.25, origStart + origDur + dt);
+        const rawNewEnd = Math.max(origStart + MIN_CLIP_DUR, origStart + origDur + dt);
         const snapped = snapTime(rawNewEnd, snapPoints);
         setSnapGuideTime(snapped.snapped);
-        const finalDur = Number(Math.max(0.25, snapped.value - origStart).toFixed(3));
+        const finalDur = Number(Math.max(MIN_CLIP_DUR, snapped.value - origStart).toFixed(3));
         setActiveTrim({ clipId: clip.id, mode: 'trim-right', duration: finalDur });
         onUpdateClip(
           clip.id,
@@ -816,7 +817,7 @@ export const Timeline: React.FC<TimelineProps> = ({
             <input
               type="range"
               min={24}
-              max={180}
+              max={360}
               value={zoomPxPerSec}
               onChange={(e) => onChangeZoom(parseInt(e.target.value, 10))}
               aria-label="Timeline zoom"
@@ -824,7 +825,7 @@ export const Timeline: React.FC<TimelineProps> = ({
             />
             <button
               type="button"
-              onClick={() => onChangeZoom(Math.min(180, zoomPxPerSec + 15))}
+              onClick={() => onChangeZoom(Math.min(360, zoomPxPerSec + 15))}
               title="Zoom In"
               className="p-1 text-slate-400 hover:text-white cursor-pointer"
             >
@@ -1063,7 +1064,7 @@ export const Timeline: React.FC<TimelineProps> = ({
             <input
               type="range"
               min={24}
-              max={180}
+              max={360}
               value={zoomPxPerSec}
               onChange={(e) => onChangeZoom(parseInt(e.target.value, 10))}
               aria-label="Timeline zoom"
@@ -1071,7 +1072,7 @@ export const Timeline: React.FC<TimelineProps> = ({
             />
             <button
               type="button"
-              onClick={() => onChangeZoom(Math.min(180, zoomPxPerSec + 15))}
+              onClick={() => onChangeZoom(Math.min(360, zoomPxPerSec + 15))}
               title="Zoom In"
               className="p-1 text-slate-400 hover:text-white cursor-pointer"
             >
@@ -1237,10 +1238,10 @@ export const Timeline: React.FC<TimelineProps> = ({
                           activeTrim?.clipId === clip.id && activeTrim.mode === 'trim-right';
                         const isTrimming = isTrimmingLeft || isTrimmingRight;
                         const leftPx = centerPadPx + clip.startTime * zoomPxPerSec;
-                        const rawWidthPx = Math.max(24, clip.duration * zoomPxPerSec);
+                        const rawWidthPx = Math.max(12, clip.duration * zoomPxPerSec);
                         // Small 1px cut gap on each side so adjacent clip boundaries never blend together
                         const displayLeftPx = leftPx + 1;
-                        const displayWidthPx = Math.max(22, rawWidthPx - 2);
+                        const displayWidthPx = Math.max(10, rawWidthPx - 2);
 
                         return (
                           <div
