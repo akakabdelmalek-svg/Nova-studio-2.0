@@ -26,7 +26,7 @@ export function getSupportedExportMime(preferred: 'webm' | 'mp4'): {
   mimeType: string;
   extension: string;
 } {
-  // If WebCodecs VideoEncoder is available, we can produce true standards-compliant MP4 or WebM
+  // If WebCodecs is available, we produce deterministic MP4 (H.264+AAC) or WebM (VP9/VP8+Opus)
   if (typeof VideoEncoder !== 'undefined' && typeof AudioEncoder !== 'undefined') {
     if (preferred === 'mp4') {
       return { mimeType: 'video/mp4', extension: 'mp4' };
@@ -34,13 +34,27 @@ export function getSupportedExportMime(preferred: 'webm' | 'mp4'): {
     return { mimeType: 'video/webm', extension: 'webm' };
   }
 
+  // Prefer WebM in MediaRecorder because Android's MediaRecorder MP4 muxer drops initial video frames
+  const webmCandidates = [
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
+    'video/webm',
+  ];
+  if (preferred === 'webm') {
+    for (const mime of webmCandidates) {
+      if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(mime)) {
+        return { mimeType: mime, extension: 'webm' };
+      }
+    }
+  }
+
+  const mp4Candidates = [
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/mp4;codecs=avc1,mp4a.40.2',
+    'video/mp4;codecs=avc1,mp4a',
+    'video/mp4',
+  ];
   if (preferred === 'mp4') {
-    const mp4Candidates = [
-      'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
-      'video/mp4;codecs=avc1,mp4a.40.2',
-      'video/mp4;codecs=avc1,mp4a',
-      'video/mp4',
-    ];
     for (const mime of mp4Candidates) {
       if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(mime)) {
         return { mimeType: mime, extension: 'mp4' };
@@ -48,12 +62,6 @@ export function getSupportedExportMime(preferred: 'webm' | 'mp4'): {
     }
   }
 
-  const webmCandidates = [
-    'video/webm;codecs=vp9,opus',
-    'video/webm;codecs=vp8,opus',
-    'video/webm;codecs=vp9,pcm',
-    'video/webm',
-  ];
   for (const mime of webmCandidates) {
     if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(mime)) {
       return { mimeType: mime, extension: 'webm' };
@@ -69,22 +77,34 @@ function getEffectiveVideoDuration(vid: HTMLVideoElement, asset: MediaAsset): nu
   return null;
 }
 
-function waitForImageReady(img: HTMLImageElement, timeoutMs = 4000): Promise<void> {
-  if (img.complete && img.naturalWidth > 0) return Promise.resolve();
-  return new Promise<void>((resolve) => {
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      window.clearTimeout(timer);
-      img.removeEventListener('load', finish);
-      img.removeEventListener('error', finish);
-      resolve();
-    };
-    const timer = window.setTimeout(finish, timeoutMs);
-    img.addEventListener('load', finish);
-    img.addEventListener('error', finish);
-  });
+async function waitForImageReady(img: HTMLImageElement, timeoutMs = 4000): Promise<void> {
+  if (!(img.complete && img.naturalWidth > 0)) {
+    await new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        window.clearTimeout(timer);
+        img.removeEventListener('load', finish);
+        img.removeEventListener('error', finish);
+        resolve();
+      };
+      const timer = window.setTimeout(finish, timeoutMs);
+      img.addEventListener('load', finish);
+      img.addEventListener('error', finish);
+    });
+  }
+  // Ensure the bitmap is fully raster-decoded so frame 0 / transitions never draw blank on mobile
+  if (typeof img.decode === 'function') {
+    try {
+      await Promise.race([
+        img.decode(),
+        new Promise<void>((resolve) => window.setTimeout(resolve, 1500)),
+      ]);
+    } catch {
+      // ignore decode error
+    }
+  }
 }
 
 function waitForVideoReady(vid: HTMLVideoElement, timeoutMs = 6000): Promise<void> {
@@ -150,7 +170,6 @@ function seekVideoExact(
       if (vid.readyState >= 2) {
         finish();
       } else {
-        // Wait briefly for the decoded frame buffer to become available after seeked
         vid.addEventListener('loadeddata', onReady);
         vid.addEventListener('canplay', onReady);
       }
@@ -382,12 +401,13 @@ async function prepareProjectMediaAndAudio(
 async function renderOfflineAudioMix(
   project: ProjectState,
   totalDuration: number,
+  sampleRate: number,
   audioBuffers: Map<string, AudioBuffer>,
   decodedVideoAudioBuffers: Map<string, AudioBuffer>
 ): Promise<AudioBuffer> {
   const numChannels = 2;
-  const totalSamples = Math.max(1, Math.ceil(totalDuration * EXPORT_SAMPLE_RATE));
-  const offlineCtx = new OfflineAudioContext(numChannels, totalSamples, EXPORT_SAMPLE_RATE);
+  const totalSamples = Math.max(1, Math.ceil(totalDuration * sampleRate));
+  const offlineCtx = new OfflineAudioContext(numChannels, totalSamples, sampleRate);
 
   const masterGain = offlineCtx.createGain();
   masterGain.gain.value = 1;
@@ -423,96 +443,173 @@ async function renderOfflineAudioMix(
   return offlineCtx.startRendering();
 }
 
-async function pickWebCodecsVideoConfig(
+interface ValidatedWebCodecsPlan {
+  videoConfig: VideoEncoderConfig;
+  videoMuxerCodec: 'avc' | 'V_VP9' | 'V_VP8';
+  audioConfig: AudioEncoderConfig;
+  audioMuxerCodec: 'aac' | 'A_OPUS';
+  container: 'mp4' | 'webm';
+}
+
+async function tryConfigureVideoEncoder(
+  cfg: VideoEncoderConfig
+): Promise<VideoEncoderConfig | null> {
+  try {
+    const support = await VideoEncoder.isConfigSupported(cfg);
+    if (!support.supported) return null;
+    const finalCfg = support.config || cfg;
+    const probe = new VideoEncoder({
+      output: () => {},
+      error: () => {},
+    });
+    probe.configure(finalCfg);
+    probe.close();
+    return finalCfg;
+  } catch {
+    return null;
+  }
+}
+
+async function tryConfigureAudioEncoder(
+  cfg: AudioEncoderConfig
+): Promise<AudioEncoderConfig | null> {
+  try {
+    const support = await AudioEncoder.isConfigSupported(cfg);
+    if (!support.supported) return null;
+    const finalCfg = support.config || cfg;
+    const probe = new AudioEncoder({
+      output: () => {},
+      error: () => {},
+    });
+    probe.configure(finalCfg);
+    probe.close();
+    return finalCfg;
+  } catch {
+    return null;
+  }
+}
+
+async function pickValidatedWebCodecsPlan(
   preferred: 'mp4' | 'webm',
   width: number,
   height: number,
   fps: number,
-  bitrate: number
-): Promise<{
-  encoderConfig: VideoEncoderConfig;
-  muxerCodec: 'avc' | 'V_VP9' | 'V_VP8';
-  container: 'mp4' | 'webm';
-} | null> {
-  if (typeof VideoEncoder === 'undefined') return null;
-
-  const tryList: Array<{ codec: string; muxerCodec: 'avc' | 'V_VP9' | 'V_VP8'; container: 'mp4' | 'webm'; avc?: { format: 'avc' } }> =
-    preferred === 'mp4'
-      ? [
-          { codec: 'avc1.640034', muxerCodec: 'avc', container: 'mp4', avc: { format: 'avc' } },
-          { codec: 'avc1.640033', muxerCodec: 'avc', container: 'mp4', avc: { format: 'avc' } },
-          { codec: 'avc1.64002a', muxerCodec: 'avc', container: 'mp4', avc: { format: 'avc' } },
-          { codec: 'avc1.4d002a', muxerCodec: 'avc', container: 'mp4', avc: { format: 'avc' } },
-          { codec: 'avc1.420028', muxerCodec: 'avc', container: 'mp4', avc: { format: 'avc' } },
-          { codec: 'avc1.42E01E', muxerCodec: 'avc', container: 'mp4', avc: { format: 'avc' } },
-          { codec: 'vp09.00.10.08', muxerCodec: 'V_VP9', container: 'webm' },
-          { codec: 'vp8', muxerCodec: 'V_VP8', container: 'webm' },
-        ]
-      : [
-          { codec: 'vp09.00.10.08', muxerCodec: 'V_VP9', container: 'webm' },
-          { codec: 'vp8', muxerCodec: 'V_VP8', container: 'webm' },
-        ];
-
-  for (const candidate of tryList) {
-    const cfg: VideoEncoderConfig = {
-      codec: candidate.codec,
-      width,
-      height,
-      bitrate,
-      framerate: fps,
-      ...(candidate.avc ? { avc: candidate.avc } : {}),
-    };
-    try {
-      const support = await VideoEncoder.isConfigSupported(cfg);
-      if (support.supported) {
-        return {
-          encoderConfig: support.config || cfg,
-          muxerCodec: candidate.muxerCodec,
-          container: candidate.container,
-        };
-      }
-    } catch {
-      // try next candidate
-    }
+  videoBitrate: number
+): Promise<ValidatedWebCodecsPlan | null> {
+  if (typeof VideoEncoder === 'undefined' || typeof AudioEncoder === 'undefined') {
+    return null;
   }
-  return null;
-}
 
-async function pickWebCodecsAudioConfig(
-  container: 'mp4' | 'webm',
-  sampleRate: number,
-  numberOfChannels: number
-): Promise<{ encoderConfig: AudioEncoderConfig; muxerCodec: 'aac' | 'opus' | 'A_OPUS' } | null> {
-  if (typeof AudioEncoder === 'undefined') return null;
+  const hwModes: HardwareAcceleration[] = ['no-preference', 'prefer-software', 'prefer-hardware'];
 
-  const tryList: Array<{ codec: string; muxerCodec: 'aac' | 'opus' | 'A_OPUS' }> =
-    container === 'mp4'
-      ? [
-          { codec: 'mp4a.40.2', muxerCodec: 'aac' },
-          { codec: 'opus', muxerCodec: 'opus' },
-        ]
-      : [{ codec: 'opus', muxerCodec: 'A_OPUS' }];
-
-  for (const candidate of tryList) {
-    const cfg: AudioEncoderConfig = {
-      codec: candidate.codec,
-      sampleRate,
-      numberOfChannels,
-      bitrate: EXPORT_AUDIO_BITRATE,
-    };
-    try {
-      const support = await AudioEncoder.isConfigSupported(cfg);
-      if (support.supported) {
-        return {
-          encoderConfig: support.config || cfg,
-          muxerCodec: candidate.muxerCodec,
-        };
+  const tryMp4Plan = async (): Promise<ValidatedWebCodecsPlan | null> => {
+    const aacBitrates = [EXPORT_AUDIO_BITRATE, 128_000, 96_000];
+    let audioConfig: AudioEncoderConfig | null = null;
+    for (const sr of [EXPORT_SAMPLE_RATE, 44_100]) {
+      for (const br of aacBitrates) {
+        const tested = await tryConfigureAudioEncoder({
+          codec: 'mp4a.40.2',
+          sampleRate: sr,
+          numberOfChannels: 2,
+          bitrate: br,
+        });
+        if (tested) {
+          audioConfig = tested;
+          break;
+        }
       }
-    } catch {
-      // try next
+      if (audioConfig) break;
     }
+    if (!audioConfig) return null;
+
+    const avcCodecs = [
+      'avc1.640034',
+      'avc1.640033',
+      'avc1.64002a',
+      'avc1.4d002a',
+      'avc1.420028',
+      'avc1.42001f',
+      'avc1.42E01E',
+    ];
+    for (const hw of hwModes) {
+      for (const codec of avcCodecs) {
+        const tested = await tryConfigureVideoEncoder({
+          codec,
+          width,
+          height,
+          bitrate: videoBitrate,
+          framerate: fps,
+          hardwareAcceleration: hw,
+          avc: { format: 'avc' },
+        });
+        if (tested) {
+          return {
+            videoConfig: tested,
+            videoMuxerCodec: 'avc',
+            audioConfig,
+            audioMuxerCodec: 'aac',
+            container: 'mp4',
+          };
+        }
+      }
+    }
+    return null;
+  };
+
+  const tryWebmPlan = async (): Promise<ValidatedWebCodecsPlan | null> => {
+    let audioConfig: AudioEncoderConfig | null = null;
+    for (const br of [EXPORT_AUDIO_BITRATE, 128_000, 96_000]) {
+      const tested = await tryConfigureAudioEncoder({
+        codec: 'opus',
+        sampleRate: EXPORT_SAMPLE_RATE,
+        numberOfChannels: 2,
+        bitrate: br,
+      });
+      if (tested) {
+        audioConfig = tested;
+        break;
+      }
+    }
+    if (!audioConfig) return null;
+
+    const webmCodecs: Array<{ codec: string; muxer: 'V_VP9' | 'V_VP8' }> = [
+      { codec: 'vp09.00.10.08', muxer: 'V_VP9' },
+      { codec: 'vp8', muxer: 'V_VP8' },
+    ];
+    for (const hw of hwModes) {
+      for (const c of webmCodecs) {
+        const tested = await tryConfigureVideoEncoder({
+          codec: c.codec,
+          width,
+          height,
+          bitrate: videoBitrate,
+          framerate: fps,
+          hardwareAcceleration: hw,
+        });
+        if (tested) {
+          return {
+            videoConfig: tested,
+            videoMuxerCodec: c.muxer,
+            audioConfig,
+            audioMuxerCodec: 'A_OPUS',
+            container: 'webm',
+          };
+        }
+      }
+    }
+    return null;
+  };
+
+  // Always prefer deterministic WebCodecs (MP4 then WebM) over MediaRecorder!
+  // This avoids Android MediaRecorder's 3-second video drop & A/V desync completely.
+  if (preferred === 'mp4') {
+    const mp4 = await tryMp4Plan();
+    if (mp4) return mp4;
+    return tryWebmPlan();
   }
-  return null;
+  const webm = await tryWebmPlan();
+  if (webm) return webm;
+  return tryMp4Plan();
 }
 
 function waitForEncoderQueue(
@@ -537,43 +634,25 @@ function waitForEncoderQueue(
   });
 }
 
-async function exportWithWebCodecs(
+async function runWebCodecsExportPlan(
+  plan: ValidatedWebCodecsPlan,
   project: ProjectState,
   assetsMap: Map<string, MediaAsset>,
   totalDuration: number,
-  options: ExportOptions,
+  width: number,
+  height: number,
+  fps: number,
   onProgress: (percent: number, currentTime: number) => void,
   signal: AbortSignal,
   onStatus?: (message: string) => void
-): Promise<ExportResult | null> {
-  if (
-    typeof VideoEncoder === 'undefined' ||
-    typeof VideoFrame === 'undefined' ||
-    typeof AudioEncoder === 'undefined' ||
-    typeof AudioData === 'undefined' ||
-    typeof OfflineAudioContext === 'undefined'
-  ) {
-    return null;
-  }
-
-  const rawDims = getExportDimensions(project.aspectRatio, options.resolution);
-  const width = Math.max(2, rawDims.width & ~1);
-  const height = Math.max(2, rawDims.height & ~1);
-  const fps = options.fps;
-  const videoBitrate =
-    options.quality === 'master' ? 22_000_000 : options.quality === 'high' ? 10_000_000 : 4_500_000;
-
-  const videoCfg = await pickWebCodecsVideoConfig(options.format, width, height, fps, videoBitrate);
-  if (!videoCfg) return null;
-
-  const audioCfg = await pickWebCodecsAudioConfig(videoCfg.container, EXPORT_SAMPLE_RATE, 2);
-  if (!audioCfg) return null;
-
+): Promise<ExportResult> {
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d', { willReadFrequently: false });
-  if (!ctx) return null;
+  if (!ctx) {
+    throw new Error('Could not initialize 2D canvas context for export.');
+  }
 
   const cache = createPerClipVideoCache(project, assetsMap);
   let videoEncoder: VideoEncoder | null = null;
@@ -592,11 +671,14 @@ async function exportWithWebCodecs(
       throw new DOMException('Export cancelled', 'AbortError');
     }
 
+    const audioSampleRate = plan.audioConfig.sampleRate || EXPORT_SAMPLE_RATE;
+
     onStatus?.('Mixing audio offline...');
     onProgress(8, 0);
     const renderedAudio = await renderOfflineAudioMix(
       project,
       totalDuration,
+      audioSampleRate,
       audioBuffers,
       decodedVideoAudioBuffers
     );
@@ -605,7 +687,7 @@ async function exportWithWebCodecs(
     }
 
     let fatalError: Error | null = null;
-    const isMp4 = videoCfg.container === 'mp4';
+    const isMp4 = plan.container === 'mp4';
     const mp4Target = isMp4 ? new Mp4ArrayBufferTarget() : null;
     const webmTarget = !isMp4 ? new WebmArrayBufferTarget() : null;
 
@@ -613,15 +695,15 @@ async function exportWithWebCodecs(
       ? new Mp4Muxer({
           target: mp4Target!,
           video: {
-            codec: videoCfg.muxerCodec as 'avc',
+            codec: 'avc',
             width,
             height,
             frameRate: fps,
           },
           audio: {
-            codec: audioCfg.muxerCodec as 'aac' | 'opus',
+            codec: 'aac',
             numberOfChannels: 2,
-            sampleRate: EXPORT_SAMPLE_RATE,
+            sampleRate: audioSampleRate,
           },
           fastStart: 'in-memory',
           firstTimestampBehavior: 'offset',
@@ -632,7 +714,7 @@ async function exportWithWebCodecs(
       ? new WebmMuxer({
           target: webmTarget!,
           video: {
-            codec: videoCfg.muxerCodec as 'V_VP9' | 'V_VP8',
+            codec: plan.videoMuxerCodec as 'V_VP9' | 'V_VP8',
             width,
             height,
             frameRate: fps,
@@ -640,7 +722,7 @@ async function exportWithWebCodecs(
           audio: {
             codec: 'A_OPUS',
             numberOfChannels: 2,
-            sampleRate: EXPORT_SAMPLE_RATE,
+            sampleRate: audioSampleRate,
           },
           firstTimestampBehavior: 'offset',
         })
@@ -655,7 +737,7 @@ async function exportWithWebCodecs(
         fatalError = err instanceof Error ? err : new Error('Video encoder failed.');
       },
     });
-    videoEncoder.configure(videoCfg.encoderConfig);
+    videoEncoder.configure(plan.videoConfig);
 
     audioEncoder = new AudioEncoder({
       output: (chunk, meta) => {
@@ -666,7 +748,7 @@ async function exportWithWebCodecs(
         fatalError = err instanceof Error ? err : new Error('Audio encoder failed.');
       },
     });
-    audioEncoder.configure(audioCfg.encoderConfig);
+    audioEncoder.configure(plan.audioConfig);
 
     onStatus?.('Rendering every video frame...');
 
@@ -683,20 +765,15 @@ async function exportWithWebCodecs(
 
     const totalFrames = Math.max(1, Math.round(totalDuration * fps));
 
-    // Deterministic frame-by-frame render: zero dropped frames, zero skipped clips, exact seeks!
     for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
       if (signal.aborted) {
         throw new DOMException('Export cancelled', 'AbortError');
       }
-      if (fatalError) {
-        throw fatalError;
-      }
+      if (fatalError) throw fatalError;
 
       const t = frameIdx / fps;
-      // Keep strictly inside [0, totalDuration) so the final frame never flashes blank background
       const renderT = Math.min(t, Math.max(0, totalDuration - 0.001));
 
-      // Seek every active video clip (and outgoing prevClip during transitions) before drawing
       const seekPromises: Promise<void>[] = [];
       for (const track of project.tracks) {
         if (track.type === 'audio' || track.hidden) continue;
@@ -720,7 +797,6 @@ async function exportWithWebCodecs(
             }
           }
 
-          // If inside a main-track transition window, also seek the outgoing prevClip to its end frame
           const tDur =
             isMain && clip.transitionIn.type !== 'none'
               ? Math.min(clip.transitionIn.duration, clip.duration * 0.8)
@@ -735,8 +811,7 @@ async function exportWithWebCodecs(
                   0.25,
                   Math.min(4, Number.isFinite(prevClip.speed) ? prevClip.speed : 1)
                 );
-                const prevTarget =
-                  (prevClip.sourceOffset || 0) + prevClip.duration * prevSpeed;
+                const prevTarget = (prevClip.sourceOffset || 0) + prevClip.duration * prevSpeed;
                 const prevEffDur = getEffectiveVideoDuration(prevVid, prevAsset);
                 seekPromises.push(seekVideoExact(prevVid, prevTarget, prevEffDur));
               }
@@ -749,7 +824,6 @@ async function exportWithWebCodecs(
         await Promise.all(seekPromises);
       }
 
-      // Draw exact frame onto export canvas
       renderCompositionFrame(ctx, project, assetsMap, renderT, width, height, cache, null, false);
 
       const frameTimestampUs = Math.round((frameIdx * 1_000_000) / fps);
@@ -768,9 +842,7 @@ async function exportWithWebCodecs(
         await waitForEncoderQueue(videoEncoder, 4, 2000);
       }
 
-      // Report progress smoothly and yield occasionally so UI stays responsive
-      const pct = 10 + ((frameIdx + 1) / totalFrames) * 80;
-      onProgress(Math.min(90, pct), t);
+      onProgress(Math.min(90, 10 + ((frameIdx + 1) / totalFrames) * 80), t);
       if (frameIdx % 4 === 0) {
         await new Promise<void>((r) => setTimeout(r, 0));
       }
@@ -779,20 +851,17 @@ async function exportWithWebCodecs(
     onStatus?.('Encoding synchronized audio...');
     onProgress(92, totalDuration);
 
-    // Encode offline-rendered stereo audio in planar Float32 chunks
     const numChannels = renderedAudio.numberOfChannels;
     const totalSamples = renderedAudio.length;
     const ch0 = renderedAudio.getChannelData(0);
     const ch1 = numChannels > 1 ? renderedAudio.getChannelData(1) : ch0;
-    const chunkFrames = 4096;
+    const chunkFrames = plan.container === 'mp4' ? 1024 : 960;
 
     for (let offset = 0; offset < totalSamples; offset += chunkFrames) {
       if (signal.aborted) {
         throw new DOMException('Export cancelled', 'AbortError');
       }
-      if (fatalError) {
-        throw fatalError;
-      }
+      if (fatalError) throw fatalError;
 
       const frames = Math.min(chunkFrames, totalSamples - offset);
       const planar = new Float32Array(frames * 2);
@@ -822,9 +891,7 @@ async function exportWithWebCodecs(
 
     onStatus?.('Finalizing video container...');
     await Promise.all([videoEncoder.flush(), audioEncoder.flush()]);
-    if (fatalError) {
-      throw fatalError;
-    }
+    if (fatalError) throw fatalError;
 
     if (mp4Muxer && mp4Target) {
       mp4Muxer.finalize();
@@ -852,7 +919,7 @@ async function exportWithWebCodecs(
       };
     }
 
-    return null;
+    throw new Error('Muxer did not produce output.');
   } finally {
     try {
       if (videoEncoder && videoEncoder.state !== 'closed') videoEncoder.close();
@@ -877,7 +944,9 @@ async function exportWithMediaRecorderFallback(
   signal: AbortSignal,
   onStatus?: (message: string) => void
 ): Promise<ExportResult> {
-  const { width, height } = getExportDimensions(project.aspectRatio, options.resolution);
+  const rawDims = getExportDimensions(project.aspectRatio, options.resolution);
+  const width = Math.max(2, rawDims.width & ~1);
+  const height = Math.max(2, rawDims.height & ~1);
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -902,16 +971,21 @@ async function exportWithMediaRecorderFallback(
     throw new DOMException('Export cancelled', 'AbortError');
   }
 
-  // Paint first frame cleanly before starting capture
+  // Paint frame 0 cleanly BEFORE capturing stream
   renderCompositionFrame(ctx, project, assetsMap, 0, width, height, cache, null, false);
 
   const fps = options.fps;
   const videoBitrate =
     options.quality === 'master' ? 22_000_000 : options.quality === 'high' ? 10_000_000 : 4_500_000;
 
-  const stream = canvas.captureStream(fps);
-  const audioDest = audioCtx.createMediaStreamDestination();
+  // Use manual requestFrame mode when supported so frame 0 is guaranteed to arrive immediately
+  const supportsManualFrame =
+    typeof CanvasCaptureMediaStreamTrack !== 'undefined' &&
+    typeof canvas.captureStream === 'function';
+  const stream = canvas.captureStream(supportsManualFrame ? 0 : fps);
+  const videoTrack = stream.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack | undefined;
 
+  const audioDest = audioCtx.createMediaStreamDestination();
   const masterGain = audioCtx.createGain();
   masterGain.gain.value = 1;
   const limiter = audioCtx.createDynamicsCompressor();
@@ -934,7 +1008,8 @@ async function exportWithMediaRecorderFallback(
     stream.addTrack(track);
   }
 
-  const { mimeType, extension } = getSupportedExportMime(options.format);
+  // Prefer WebM VP8/VP9 + Opus here to avoid Android MediaRecorder's broken MP4 muxer timing
+  const { mimeType, extension } = getSupportedExportMime('webm');
   let recorder: MediaRecorder;
   try {
     recorder = new MediaRecorder(stream, {
@@ -951,6 +1026,7 @@ async function exportWithMediaRecorderFallback(
   }
 
   const resolvedType = recorder.mimeType || mimeType;
+  const resolvedExt = resolvedType.includes('mp4') ? 'mp4' : extension;
   const chunks: BlobPart[] = [];
   recorder.ondataavailable = (e) => {
     if (e.data && e.data.size > 0) chunks.push(e.data);
@@ -1006,10 +1082,29 @@ async function exportWithMediaRecorderFallback(
 
   onStatus?.('Recording video & mixed audio...');
   await audioEngine.resumeContext();
-  // Start WITHOUT 250ms timeslice so container timestamps/GOPs stay intact
-  recorder.start();
 
-  const leadIn = 0.08;
+  // Wait for recorder to ACTUALLY enter recording state before scheduling audio or advancing t=0!
+  // This prevents Android MediaRecorder from discarding the first 2-3s of video while audio runs.
+  const startedPromise = new Promise<void>((resolve) => {
+    const timer = window.setTimeout(resolve, 600);
+    recorder.addEventListener(
+      'start',
+      () => {
+        window.clearTimeout(timer);
+        resolve();
+      },
+      { once: true }
+    );
+  });
+
+  recorder.start();
+  await startedPromise;
+
+  // Push initial frame 0 immediately so the encoder has a keyframe at pts=0 before audio starts
+  renderCompositionFrame(ctx, project, assetsMap, 0, width, height, cache, null, false);
+  videoTrack?.requestFrame?.();
+
+  const leadIn = 0.05;
   const exportStartAudioTime = audioCtx.currentTime + leadIn;
   const startWallMs = performance.now() + leadIn * 1000;
   let lastAudioClock = audioCtx.currentTime;
@@ -1100,12 +1195,20 @@ async function exportWithMediaRecorderFallback(
       }
 
       renderCompositionFrame(ctx, project, assetsMap, renderT, width, height, cache, null, false);
+      videoTrack?.requestFrame?.();
       onProgress(Math.min(99, (Math.max(0, rawElapsed) / totalDuration) * 100), renderT);
 
       if (rawElapsed >= totalDuration) {
         doneLoop = true;
         onStatus?.('Finalizing video & audio...');
         cache.clipVideos?.forEach((v) => v.pause());
+        for (const item of scheduledSources) {
+          try {
+            item.source.stop();
+          } catch {
+            // ignore
+          }
+        }
         tailTimerId = window.setTimeout(() => {
           if (recorder.state !== 'inactive') {
             try {
@@ -1121,7 +1224,7 @@ async function exportWithMediaRecorderFallback(
           }
           onProgress(100, totalDuration);
           resolve();
-        }, 160);
+        }, 80);
         return;
       }
 
@@ -1132,7 +1235,7 @@ async function exportWithMediaRecorderFallback(
   });
 
   const blob = await recordingFinished;
-  return { blob, mimeType: resolvedType, extension, duration: totalDuration };
+  return { blob, mimeType: resolvedType, extension: resolvedExt, duration: totalDuration };
 }
 
 export async function exportProjectVideo(
@@ -1151,29 +1254,82 @@ export async function exportProjectVideo(
   audioEngine.stopAll();
   audioEngine.stopPreview();
 
-  // Primary engine: deterministic frame-by-frame WebCodecs + OfflineAudioContext + MP4/WebM muxer
-  // Eliminates dropped frames, skipped clips, deleted segments, and A/V drift completely.
-  try {
-    const webCodecsResult = await exportWithWebCodecs(
-      project,
-      assetsMap,
-      totalDuration,
-      options,
-      onProgress,
-      signal,
-      onStatus
+  const rawDims = getExportDimensions(project.aspectRatio, options.resolution);
+  const width = Math.max(2, rawDims.width & ~1);
+  const height = Math.max(2, rawDims.height & ~1);
+  const fps = options.fps;
+  const videoBitrate =
+    options.quality === 'master' ? 22_000_000 : options.quality === 'high' ? 10_000_000 : 4_500_000;
+
+  // 1. Validate & run deterministic WebCodecs export (MP4 H.264+AAC or WebM VP9/VP8+Opus).
+  //    Tries hardware/software profiles and automatically falls back from MP4 WebCodecs -> WebM WebCodecs
+  //    before ever touching MediaRecorder!
+  if (
+    typeof VideoEncoder !== 'undefined' &&
+    typeof VideoFrame !== 'undefined' &&
+    typeof AudioEncoder !== 'undefined' &&
+    typeof AudioData !== 'undefined' &&
+    typeof OfflineAudioContext !== 'undefined'
+  ) {
+    const primaryPlan = await pickValidatedWebCodecsPlan(
+      options.format,
+      width,
+      height,
+      fps,
+      videoBitrate
     );
-    if (webCodecsResult) {
-      return webCodecsResult;
+
+    if (primaryPlan) {
+      try {
+        return await runWebCodecsExportPlan(
+          primaryPlan,
+          project,
+          assetsMap,
+          totalDuration,
+          width,
+          height,
+          fps,
+          onProgress,
+          signal,
+          onStatus
+        );
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') throw err;
+        console.warn(`WebCodecs ${primaryPlan.container} failed, trying alternate WebCodecs:`, err);
+
+        // If MP4 WebCodecs failed mid-encode on Android, retry with WebM WebCodecs (VP9/VP8+Opus)
+        const alternateFormat = primaryPlan.container === 'mp4' ? 'webm' : 'mp4';
+        const altPlan = await pickValidatedWebCodecsPlan(
+          alternateFormat,
+          width,
+          height,
+          fps,
+          videoBitrate
+        );
+        if (altPlan && altPlan.container !== primaryPlan.container) {
+          try {
+            return await runWebCodecsExportPlan(
+              altPlan,
+              project,
+              assetsMap,
+              totalDuration,
+              width,
+              height,
+              fps,
+              onProgress,
+              signal,
+              onStatus
+            );
+          } catch (altErr) {
+            if (altErr instanceof DOMException && altErr.name === 'AbortError') throw altErr;
+            console.warn('Alternate WebCodecs also failed, falling back to MediaRecorder:', altErr);
+          }
+        }
+      }
     }
-  } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      throw err;
-    }
-    // Fall back to hardened MediaRecorder only if WebCodecs encoding fails unexpectedly
-    console.warn('WebCodecs export unavailable/failed, falling back to MediaRecorder:', err);
   }
 
+  // 2. Hardened MediaRecorder fallback (only if WebCodecs is unavailable or fails on all codecs)
   return exportWithMediaRecorderFallback(
     project,
     assetsMap,
