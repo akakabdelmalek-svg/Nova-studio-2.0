@@ -254,7 +254,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 />
               </div>
               <p className="text-[11px] text-slate-400">
-                Keep this tab active while frames and mixed audio are encoded in real time.
+                Every frame and audio track is rendered accurately into your final video.
               </p>
             </div>
           )}

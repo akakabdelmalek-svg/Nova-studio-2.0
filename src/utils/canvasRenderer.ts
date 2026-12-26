@@ -22,6 +22,7 @@ import { TRANSITION_SPEC_MAP, TransitionSpec } from './transitionsCatalog';
 export interface MediaElementCache {
   images: Map<string, HTMLImageElement>;
   videos: Map<string, HTMLVideoElement>;
+  clipVideos?: Map<string, HTMLVideoElement>;
   chromaBufferCanvas?: HTMLCanvasElement;
   aiMaskSourceCanvas?: HTMLCanvasElement;
   aiMaskAlphaCanvas?: HTMLCanvasElement;
@@ -64,6 +65,18 @@ export function getOrCreateVideo(cache: MediaElementCache, asset: MediaAsset): H
     cache.videos.set(asset.id, vid);
   }
   return vid;
+}
+
+export function getVideoForClip(
+  cache: MediaElementCache,
+  clipId: string,
+  asset: MediaAsset
+): HTMLVideoElement | null {
+  if (cache.clipVideos) {
+    const dedicated = cache.clipVideos.get(clipId);
+    if (dedicated) return dedicated;
+  }
+  return getOrCreateVideo(cache, asset);
 }
 
 function getOffscreen(cache: MediaElementCache, slot: 'fxCanvasA' | 'fxCanvasB' | 'transCanvas', w: number, h: number): HTMLCanvasElement {
@@ -1871,7 +1884,7 @@ export function measureClipLocalBounds(
     }
   }
   if (clip.kind === 'video' && asset) {
-    const vid = getOrCreateVideo(cache, asset);
+    const vid = getVideoForClip(cache, clip.id, asset);
     if (vid && vid.readyState >= 2 && vid.videoWidth > 0) {
       const targetScale = computeFittedScale(width, height, vid.videoWidth, vid.videoHeight, isMainTrack, mediaFitMode);
       return { w: vid.videoWidth * targetScale, h: vid.videoHeight * targetScale };
@@ -2263,7 +2276,7 @@ function drawVisualClip(
       }
     }
   } else if (clip.kind === 'video' && asset) {
-    const vid = getOrCreateVideo(cache, asset);
+    const vid = getVideoForClip(cache, clip.id, asset);
     if (vid && vid.readyState >= 2 && vid.videoWidth > 0) {
       const targetScale = computeFittedScale(width, height, vid.videoWidth, vid.videoHeight, isMainTrack, mediaFitMode);
       const dw = vid.videoWidth * targetScale;
@@ -2536,7 +2549,8 @@ function renderMainTransition(
   progress: number,
   width: number,
   height: number,
-  cache: MediaElementCache
+  cache: MediaElementCache,
+  mediaFitMode: MediaFitMode = 'fill'
 ) {
   const ease = progress < 0.5 ? 2 * progress * progress : 1 - Math.pow(-2 * progress + 2, 2) / 2;
   const drawPrev = (
@@ -2567,7 +2581,8 @@ function renderMainTransition(
         rot,
         sx,
         sy,
-        blur
+        blur,
+        mediaFitMode
       );
     }
   };
@@ -2598,7 +2613,8 @@ function renderMainTransition(
       rot,
       sx,
       sy,
-      blur
+      blur,
+      mediaFitMode
     );
   };
 
@@ -4055,7 +4071,8 @@ export function renderCompositionFrame(
           progress,
           width,
           height,
-          cache
+          cache,
+          mediaFitMode
         );
         continue;
       }
