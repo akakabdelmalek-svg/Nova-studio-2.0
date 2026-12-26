@@ -22,6 +22,25 @@ function getAIClient(): GoogleGenAI {
   });
 }
 
+function parseModelJson<T>(raw: string | undefined, fallback: T): T {
+  const cleaned = (raw ?? '')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/, '')
+    .trim();
+  if (!cleaned) return fallback;
+  return JSON.parse(cleaned) as T;
+}
+
+function isSafeMimeType(mime: unknown, allowedPrefix: 'image/' | 'audio/' | 'video/' | 'media'): mime is string {
+  if (typeof mime !== 'string') return false;
+  const normalized = mime.split(';')[0].trim().toLowerCase();
+  if (allowedPrefix === 'media') {
+    return /^(audio|video)\/[a-z0-9.+-]+$/.test(normalized);
+  }
+  return normalized.startsWith(allowedPrefix) && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(normalized);
+}
+
 function handleAIError(res: express.Response, err: unknown, fallbackMsg: string) {
   const message = err instanceof Error ? err.message : fallbackMsg;
   const status =
@@ -47,10 +66,11 @@ async function startServer() {
         mimeType?: string;
       };
 
-      if (!imageBase64) {
+      if (!imageBase64 || typeof imageBase64 !== 'string') {
         res.status(400).json({ error: 'Missing imageBase64 payload.' });
         return;
       }
+      const safeMime = isSafeMimeType(mimeType, 'image/') ? mimeType.split(';')[0].trim() : 'image/jpeg';
 
       const ai = getAIClient();
       const response = await ai.models.generateContent({
@@ -59,7 +79,7 @@ async function startServer() {
           parts: [
             {
               inlineData: {
-                mimeType,
+                mimeType: safeMime,
                 data: imageBase64,
               },
             },
@@ -110,7 +130,7 @@ async function startServer() {
         },
       });
 
-      const parsed = JSON.parse((response.text ?? '{}').trim());
+      const parsed = parseModelJson<Record<string, unknown>>(response.text, {});
       res.json(parsed);
     } catch (err) {
       handleAIError(res, err, 'Failed to analyze subject for background removal.');
@@ -126,10 +146,15 @@ async function startServer() {
         duration?: number;
       };
 
-      if (!audioBase64) {
+      if (!audioBase64 || typeof audioBase64 !== 'string') {
         res.status(400).json({ error: 'Missing audioBase64 payload.' });
         return;
       }
+      const safeMime = isSafeMimeType(mimeType, 'media') ? mimeType.split(';')[0].trim() : 'audio/wav';
+      const safeDuration =
+        typeof duration === 'number' && Number.isFinite(duration) && duration > 0
+          ? Math.min(3600, duration)
+          : 10;
 
       const ai = getAIClient();
 
@@ -140,7 +165,7 @@ async function startServer() {
           parts: [
             {
               inlineData: {
-                mimeType,
+                mimeType: safeMime,
                 data: audioBase64,
               },
             },
@@ -168,15 +193,15 @@ async function startServer() {
           parts: [
             {
               inlineData: {
-                mimeType,
+                mimeType: safeMime,
                 data: audioBase64,
               },
             },
             {
               text:
-                `Given this audio clip of total duration ${duration.toFixed(2)} seconds and its transcript:\n` +
+                `Given this audio clip of total duration ${safeDuration.toFixed(2)} seconds and its transcript:\n` +
                 `"${transcript}"\n\n` +
-                `Segment the speech into concise, readable video subtitle cues (max 8-10 words per cue) with accurate startSec and endSec timestamps within [0, ${duration.toFixed(2)}].`,
+                `Segment the speech into concise, readable video subtitle cues (max 8-10 words per cue) with accurate startSec and endSec timestamps within [0, ${safeDuration.toFixed(2)}].`,
             },
           ],
         },
@@ -204,9 +229,9 @@ async function startServer() {
         },
       });
 
-      const parsed = JSON.parse((cuesResp.text ?? '{"cues":[]}').trim()) as {
+      const parsed = parseModelJson<{
         cues: Array<{ startSec: number; endSec: number; text: string }>;
-      };
+      }>(cuesResp.text, { cues: [] });
 
       res.json({
         transcript,
@@ -227,33 +252,50 @@ async function startServer() {
         targetHint?: string;
       };
 
-      if (!frames || frames.length === 0) {
+      if (!Array.isArray(frames) || frames.length === 0) {
         res.status(400).json({ error: 'At least one frame is required for object tracking.' });
         return;
       }
+      const validFrames = frames
+        .slice(0, 16)
+        .filter(
+          (f) =>
+            f &&
+            typeof f.imageBase64 === 'string' &&
+            f.imageBase64.length > 0 &&
+            typeof f.timeSec === 'number' &&
+            Number.isFinite(f.timeSec)
+        );
+      if (validFrames.length === 0) {
+        res.status(400).json({ error: 'No valid frame payloads provided.' });
+        return;
+      }
+      const safeTargetX = typeof targetX === 'number' && Number.isFinite(targetX) ? Math.max(-1, Math.min(1, targetX)) : 0;
+      const safeTargetY = typeof targetY === 'number' && Number.isFinite(targetY) ? Math.max(-1, Math.min(1, targetY)) : 0;
 
       const ai = getAIClient();
       const parts: Array<{ inlineData?: { mimeType: string; data: string }; text?: string }> = [];
 
-      frames.forEach((f, idx) => {
+      validFrames.forEach((f, idx) => {
+        const frameMime = isSafeMimeType(f.mimeType, 'image/') ? f.mimeType.split(';')[0].trim() : 'image/jpeg';
         parts.push({ text: `Frame ${idx} at t=${f.timeSec.toFixed(2)}s:` });
         parts.push({
           inlineData: {
-            mimeType: f.mimeType || 'image/jpeg',
+            mimeType: frameMime,
             data: f.imageBase64,
           },
         });
       });
 
-      const normX = Math.round(((targetX + 1) / 2) * 1000);
-      const normY = Math.round(((targetY + 1) / 2) * 1000);
+      const normX = Math.round(((safeTargetX + 1) / 2) * 1000);
+      const normY = Math.round(((safeTargetY + 1) / 2) * 1000);
 
       parts.push({
         text:
           `Track the object located at normalized canvas coordinates (${normX}, ${normY}) in Frame 0 ` +
           `${targetHint ? `(hint: "${targetHint}") ` : ''}` +
-          `across all ${frames.length} frames (where (0,0) is top-left, (1000,1000) is bottom-right). ` +
-          `For each frame index 0..${frames.length - 1}, output the tracked center (x, y in 0..1000), relative scale (around 1.0), and whether the object is visible.`,
+          `across all ${validFrames.length} frames (where (0,0) is top-left, (1000,1000) is bottom-right). ` +
+          `For each frame index 0..${validFrames.length - 1}, output the tracked center (x, y in 0..1000), relative scale (around 1.0), and whether the object is visible.`,
       });
 
       const response = await ai.models.generateContent({
@@ -286,18 +328,21 @@ async function startServer() {
         },
       });
 
-      const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+      const parsed = parseModelJson<{
         targetLabel?: string;
         keyframes?: Array<{ frameIndex: number; x: number; y: number; scale: number; visible: boolean }>;
-      };
+      }>(response.text, {});
 
-      const mappedKeyframes = (parsed.keyframes || []).map((kf) => {
-        const frame = frames[Math.min(frames.length - 1, Math.max(0, kf.frameIndex))];
+      const mappedKeyframes = (Array.isArray(parsed.keyframes) ? parsed.keyframes : []).map((kf) => {
+        const frameIdx = Number.isFinite(kf.frameIndex) ? Math.floor(kf.frameIndex) : 0;
+        const frame = validFrames[Math.min(validFrames.length - 1, Math.max(0, frameIdx))];
+        const safeX = Number.isFinite(kf.x) ? kf.x : 500;
+        const safeY = Number.isFinite(kf.y) ? kf.y : 500;
         return {
           time: frame.timeSec,
-          x: Math.max(-1, Math.min(1, (kf.x / 1000) * 2 - 1)),
-          y: Math.max(-1, Math.min(1, (kf.y / 1000) * 2 - 1)),
-          scale: Math.max(0.25, Math.min(2.5, kf.scale || 1)),
+          x: Math.max(-1, Math.min(1, (safeX / 1000) * 2 - 1)),
+          y: Math.max(-1, Math.min(1, (safeY / 1000) * 2 - 1)),
+          scale: Math.max(0.25, Math.min(2.5, Number.isFinite(kf.scale) && kf.scale > 0 ? kf.scale : 1)),
           visible: kf.visible !== false,
         };
       });
@@ -316,7 +361,7 @@ async function startServer() {
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
-    app.get('/{*splat}', (_req, res) => {
+    app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {

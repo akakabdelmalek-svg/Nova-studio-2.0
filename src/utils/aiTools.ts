@@ -15,7 +15,14 @@ function blobToBase64(blob: Blob): Promise<string> {
     reader.readAsDataURL(blob);
   });
 }
-
+async function readJsonSafe(res: Response, fallbackMsg: string): Promise<Record<string, unknown>> {
+  const text = await res.text();
+  try {
+    return JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    throw new Error(res.ok ? fallbackMsg : `${fallbackMsg} (HTTP ${res.status})`);
+  }
+}
 async function captureClipFrameBase64(
   clip: TimelineClip,
   asset: MediaAsset,
@@ -36,15 +43,24 @@ async function captureClipFrameBase64(
   } else if (clip.kind === 'video') {
     const vid = getOrCreateVideo(cache, asset);
     if (!vid) throw new Error('Video could not be read.');
-    const target = Math.min(Math.max(0, clip.sourceOffset + localTime * clip.speed), Math.max(0, (vid.duration || 1) - 0.05));
+    const validDur = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : 1;
+    const target = Math.min(Math.max(0, clip.sourceOffset + localTime * clip.speed), Math.max(0, validDur - 0.05));
     await new Promise<void>((resolve) => {
+      let done = false;
       const onSeek = () => {
+        if (done) return;
+        done = true;
+        window.clearTimeout(timer);
         vid.removeEventListener('seeked', onSeek);
         resolve();
       };
+      const timer = window.setTimeout(onSeek, 600);
       vid.addEventListener('seeked', onSeek);
-      vid.currentTime = target;
-      setTimeout(resolve, 600);
+      try {
+        vid.currentTime = target;
+      } catch {
+        onSeek();
+      }
     });
     src = vid;
     sw = vid.videoWidth || 640;
@@ -80,32 +96,37 @@ export async function runAIBackgroundRemoval(
     body: JSON.stringify({ imageBase64, mimeType }),
   });
 
-  const data = await res.json();
+  const data = await readJsonSafe(res, 'Background removal failed.');
   if (!res.ok) {
-    throw new Error(data.error || 'Background removal failed.');
+    throw new Error((typeof data.error === 'string' && data.error) || 'Background removal failed.');
   }
 
   return {
     enabled: true,
-    subjectLabel: data.subjectLabel || 'Foreground Subject',
-    polygon: Array.isArray(data.polygon) ? data.polygon : [],
+    subjectLabel: (typeof data.subjectLabel === 'string' && data.subjectLabel) || 'Foreground Subject',
+    polygon: Array.isArray(data.polygon) ? (data.polygon as AIMaskSettings['polygon']) : [],
     feather: 8,
     expand: 0.02,
     invert: false,
-    backgroundColors: Array.isArray(data.backgroundColors) ? data.backgroundColors : [],
+    backgroundColors: Array.isArray(data.backgroundColors) ? (data.backgroundColors as string[]) : [],
     colorCleanup: 20,
   };
 }
 
 async function renderDownsampledWav(buffer: AudioBuffer, offsetSec: number, durationSec: number): Promise<string> {
+  if (!Number.isFinite(buffer.duration) || buffer.duration <= 0) {
+    throw new Error('Audio buffer is empty.');
+  }
   const targetRate = 16000;
-  const clampedDur = Math.max(0.4, Math.min(35, durationSec));
+  const safeOffset = ((offsetSec % buffer.duration) + buffer.duration) % buffer.duration;
+  const maxAvail = Math.max(0.1, buffer.duration - safeOffset);
+  const clampedDur = Math.max(0.1, Math.min(35, durationSec, maxAvail));
   const frameCount = Math.max(1, Math.floor(clampedDur * targetRate));
   const offline = new OfflineAudioContext(1, frameCount, targetRate);
   const src = offline.createBufferSource();
   src.buffer = buffer;
   src.connect(offline.destination);
-  src.start(0, Math.max(0, offsetSec % buffer.duration), clampedDur);
+  src.start(0, safeOffset, clampedDur);
   const rendered = await offline.startRendering();
   const wavBlob = audioEngine.audioBufferToWav(rendered);
   return blobToBase64(wavBlob);
@@ -151,14 +172,16 @@ export async function runAISubtitlesFromClip(
     }),
   });
 
-  const data = await res.json();
+  const data = await readJsonSafe(res, 'Subtitle generation failed.');
   if (!res.ok) {
-    throw new Error(data.error || 'Subtitle generation failed.');
+    throw new Error((typeof data.error === 'string' && data.error) || 'Subtitle generation failed.');
   }
 
   return {
-    transcript: data.transcript || '',
-    cues: Array.isArray(data.cues) ? data.cues : [],
+    transcript: (typeof data.transcript === 'string' && data.transcript) || '',
+    cues: Array.isArray(data.cues)
+      ? (data.cues as Array<{ startSec: number; endSec: number; text: string }>)
+      : [],
   };
 }
 
@@ -197,15 +220,24 @@ export async function runAIObjectTracking(
         if (asset) {
           const vid = getOrCreateVideo(cache, asset);
           if (vid) {
-            const target = Math.min(Math.max(0, c.sourceOffset + (t - c.startTime) * c.speed), Math.max(0, (vid.duration || 1) - 0.05));
+            const validDur = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : 1;
+            const target = Math.min(Math.max(0, c.sourceOffset + (t - c.startTime) * c.speed), Math.max(0, validDur - 0.05));
             await new Promise<void>((resolve) => {
+              let done = false;
               const onSeek = () => {
+                if (done) return;
+                done = true;
+                window.clearTimeout(timer);
                 vid.removeEventListener('seeked', onSeek);
                 resolve();
               };
+              const timer = window.setTimeout(onSeek, 450);
               vid.addEventListener('seeked', onSeek);
-              vid.currentTime = target;
-              setTimeout(resolve, 450);
+              try {
+                vid.currentTime = target;
+              } catch {
+                onSeek();
+              }
             });
           }
         }
@@ -242,13 +274,13 @@ export async function runAIObjectTracking(
     }),
   });
 
-  const data = await res.json();
+  const data = await readJsonSafe(res, 'Object tracking failed.');
   if (!res.ok) {
-    throw new Error(data.error || 'Object tracking failed.');
+    throw new Error((typeof data.error === 'string' && data.error) || 'Object tracking failed.');
   }
 
   return {
-    targetLabel: data.targetLabel || 'Tracked Element',
-    keyframes: Array.isArray(data.keyframes) ? data.keyframes : [],
+    targetLabel: (typeof data.targetLabel === 'string' && data.targetLabel) || 'Tracked Element',
+    keyframes: Array.isArray(data.keyframes) ? (data.keyframes as MotionKeyframe[]) : [],
   };
 }

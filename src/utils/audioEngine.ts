@@ -14,13 +14,59 @@ class NovaAudioEngine {
       this.ctx = new AudioCtx();
     }
     if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
+      void this.ctx.resume().catch(() => {});
     }
     return this.ctx;
   }
 
+  public async resumeContext(timeoutMs = 1500): Promise<AudioContext> {
+    const ctx = this.getContext();
+    if (ctx.state !== 'running') {
+      await Promise.race([
+        ctx.resume().catch(() => {}),
+        new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+      ]);
+    }
+    return ctx;
+  }
+
   public getBuffer(assetId: string): AudioBuffer | undefined {
     return this.bufferCache.get(assetId);
+  }
+
+  public async ensureDecodedBuffer(
+    cacheKey: string,
+    url: string,
+    options?: { maxBytes?: number }
+  ): Promise<AudioBuffer | null> {
+    const cached = this.bufferCache.get(cacheKey);
+    if (cached && Number.isFinite(cached.duration) && cached.duration > 0) {
+      return cached;
+    }
+    if (!url) return null;
+
+    const maxBytes = options?.maxBytes ?? 60 * 1024 * 1024;
+    try {
+      const ctx = await this.resumeContext();
+      const res = await fetch(url);
+      if (!res.ok) return null;
+      const lenHeader = res.headers.get('content-length');
+      if (lenHeader) {
+        const len = Number(lenHeader);
+        if (Number.isFinite(len) && len > maxBytes) return null;
+      }
+      const arrayBuffer = await res.arrayBuffer();
+      if (arrayBuffer.byteLength === 0 || arrayBuffer.byteLength > maxBytes) return null;
+      // Copy buffer because some browsers detach the ArrayBuffer during decodeAudioData
+      const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
+      if (!decoded || !Number.isFinite(decoded.duration) || decoded.duration <= 0) {
+        return null;
+      }
+      this.bufferCache.set(cacheKey, decoded);
+      return decoded;
+    } catch {
+      return null;
+    }
   }
 
   public computeWaveform(buffer: AudioBuffer, bars = 80): number[] {
@@ -34,7 +80,8 @@ class NovaAudioEngine {
       const start = i * step;
       const end = Math.min(start + step, channelData.length);
       for (let j = start; j < end; j++) {
-        const val = Math.abs(channelData[j]);
+        const raw = channelData[j];
+        const val = Number.isFinite(raw) ? Math.abs(raw) : 0;
         if (val > sum) sum = val;
       }
       peaks.push(sum);
@@ -399,15 +446,17 @@ class NovaAudioEngine {
       channels.push(buffer.getChannelData(i));
     }
 
-    while (pos < length) {
+    for (let sampleIdx = 0; sampleIdx < buffer.length && pos + numOfChan * 2 <= length; sampleIdx++) {
       for (let i = 0; i < numOfChan; i++) {
-        let sample = Math.max(-1, Math.min(1, channels[i][offset]));
+        const raw = channels[i][sampleIdx];
+        let sample = Number.isFinite(raw) ? Math.max(-1, Math.min(1, raw)) : 0;
         sample = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
         view.setInt16(pos, sample, true);
         pos += 2;
       }
-      offset++;
+      offset = sampleIdx;
     }
+    void offset;
 
     return new Blob([out], { type: 'audio/wav' });
   }
@@ -447,43 +496,84 @@ class NovaAudioEngine {
       if (!clip.assetId) continue;
 
       const buffer = this.bufferCache.get(clip.assetId);
-      if (!buffer) continue;
+      if (!buffer || !Number.isFinite(buffer.duration) || buffer.duration <= 0) continue;
 
-      const clipEnd = clip.startTime + clip.duration;
+      const clipStart = Number.isFinite(clip.startTime) ? Math.max(0, clip.startTime) : 0;
+      const clipDur = Number.isFinite(clip.duration) ? Math.max(0, clip.duration) : 0;
+      const clipEnd = clipStart + clipDur;
       if (clipEnd <= playheadTime) continue;
+
+      const speed = Math.max(0.25, Math.min(4, Number.isFinite(clip.speed) ? clip.speed : 1));
+      const volPct = Number.isFinite(clip.volume) ? clip.volume : 100;
+      const baseVol = Math.max(0, Math.min(2, (volPct / 100) * masterVolume));
+
+      const delay = Math.max(0, clipStart - playheadTime);
+      const startAt = now + delay;
+      const elapsedInClip = Math.max(0, playheadTime - clipStart);
+      const srcOffset = Number.isFinite(clip.sourceOffset) ? Math.max(0, clip.sourceOffset) : 0;
+      const rawOffset = srcOffset + elapsedInClip * speed;
+      const shouldLoop = buffer.duration >= 3.0;
+
+      if (!shouldLoop && rawOffset >= buffer.duration) continue;
+
+      const offsetInSource = shouldLoop
+        ? ((rawOffset % buffer.duration) + buffer.duration) % buffer.duration
+        : Math.max(0, rawOffset);
+
+      const remainingDuration = Math.max(0.01, clipEnd - Math.max(playheadTime, clipStart));
+      const maxPlayableTimelineDur = shouldLoop
+        ? remainingDuration
+        : Math.max(0.01, (buffer.duration - offsetInSource) / speed);
+      const playDuration = Math.min(remainingDuration, maxPlayableTimelineDur);
 
       const source = ctx.createBufferSource();
       source.buffer = buffer;
-      source.playbackRate.value = Math.max(0.25, Math.min(4, clip.speed));
+      source.playbackRate.value = speed;
 
       const gain = ctx.createGain();
-      const baseVol = (clip.volume / 100) * masterVolume;
 
-      const delay = Math.max(0, clip.startTime - playheadTime);
-      const startAt = now + delay;
-      const elapsedInClip = Math.max(0, playheadTime - clip.startTime);
-      const offsetInSource = (clip.sourceOffset + elapsedInClip * clip.speed) % buffer.duration;
-      const remainingDuration = Math.max(0.01, clipEnd - Math.max(playheadTime, clip.startTime));
-
-      gain.gain.setValueAtTime(baseVol, startAt);
-
-      if (clip.fadeIn > 0 && elapsedInClip < clip.fadeIn) {
-        const fadeRemaining = clip.fadeIn - elapsedInClip;
-        const startRatio = elapsedInClip / clip.fadeIn;
-        gain.gain.setValueAtTime(baseVol * startRatio, startAt);
-        gain.gain.linearRampToValueAtTime(baseVol, startAt + fadeRemaining);
+      // Loop longer music/ambient beds cleanly when extended past source duration
+      if (shouldLoop && offsetInSource + playDuration * speed > buffer.duration) {
+        source.loop = true;
+        source.loopStart = 0;
+        source.loopEnd = buffer.duration;
       }
 
-      if (clip.fadeOut > 0 && remainingDuration > 0.05) {
-        const fadeStartOffset = Math.max(0, remainingDuration - clip.fadeOut);
+      const fadeIn = Number.isFinite(clip.fadeIn) ? Math.max(0, clip.fadeIn) : 0;
+      const fadeOut = Number.isFinite(clip.fadeOut) ? Math.max(0, clip.fadeOut) : 0;
+
+      let fadeInEndOffset = 0;
+      if (fadeIn > 0 && elapsedInClip < fadeIn) {
+        const fadeRemaining = Math.min(playDuration, fadeIn - elapsedInClip);
+        const startRatio = Math.max(0, Math.min(1, elapsedInClip / fadeIn));
+        gain.gain.setValueAtTime(baseVol * startRatio, startAt);
+        gain.gain.linearRampToValueAtTime(baseVol, startAt + fadeRemaining);
+        fadeInEndOffset = fadeRemaining;
+      } else if (baseVol > 0 && playDuration > 0.015) {
+        // Tiny 4ms de-click ramp on hard cuts
+        gain.gain.setValueAtTime(0, startAt);
+        gain.gain.linearRampToValueAtTime(baseVol, startAt + 0.004);
+        fadeInEndOffset = 0.004;
+      } else {
+        gain.gain.setValueAtTime(baseVol, startAt);
+      }
+
+      if (fadeOut > 0 && playDuration > fadeInEndOffset + 0.02) {
+        const safeFadeOut = Math.min(fadeOut, playDuration - fadeInEndOffset);
+        const fadeStartOffset = Math.max(fadeInEndOffset, playDuration - safeFadeOut);
         gain.gain.setValueAtTime(baseVol, startAt + fadeStartOffset);
-        gain.gain.linearRampToValueAtTime(0.0001, startAt + remainingDuration);
+        gain.gain.linearRampToValueAtTime(0.0001, startAt + playDuration);
       }
 
       source.connect(gain);
       gain.connect(targetNode);
 
-      source.start(startAt, offsetInSource, remainingDuration / clip.speed + 0.05);
+      source.start(startAt, offsetInSource);
+      try {
+        source.stop(startAt + playDuration + 0.05);
+      } catch {
+        // ignore if already stopped
+      }
       this.activeSources.push({ source, gain });
     }
   }

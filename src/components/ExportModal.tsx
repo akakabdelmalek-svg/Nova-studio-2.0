@@ -36,6 +36,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   }));
   const [isExporting, setIsExporting] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [statusMessage, setStatusMessage] = useState('Preparing media & audio...');
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ExportResult | null>(null);
   const [saveNote, setSaveNote] = useState<string | null>(null);
@@ -53,22 +54,25 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     setError(null);
     setResult(null);
     setProgress(0);
+    setStatusMessage('Preparing media & audio...');
     setIsExporting(true);
 
     const controller = new AbortController();
     abortRef.current = controller;
 
     try {
+      const exportDims = getExportDimensions(project.aspectRatio, options.resolution);
       const res = await exportProjectVideo(
         project,
         assetsMap,
         totalDuration,
         options,
         (pct) => setProgress(Math.round(pct)),
-        controller.signal
+        controller.signal,
+        (msg) => setStatusMessage(msg)
       );
       setResult(res);
-      onExportComplete?.(res, dims, totalDuration);
+      onExportComplete?.(res, exportDims, totalDuration);
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         setError('Export cancelled.');
@@ -78,7 +82,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     } finally {
       setIsExporting(false);
     }
-  }, [project, assetsMap, totalDuration, options, dims, onExportComplete]);
+  }, [project, assetsMap, totalDuration, options, onExportComplete]);
 
   useEffect(() => {
     if (autoStart && !autoStartedRef.current) {
@@ -86,6 +90,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       void handleStartExport();
     }
   }, [autoStart, handleStartExport]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   const handleCancel = () => {
     abortRef.current?.abort();
@@ -234,7 +244,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           {isExporting && (
             <div className="py-4 space-y-3">
               <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-200 font-medium">Rendering timeline frames...</span>
+                <span className="text-slate-200 font-medium">{statusMessage}</span>
                 <span className="font-mono-tabular text-amber-400 font-semibold">{progress}%</span>
               </div>
               <div className="h-2 rounded-full bg-[#0B0D11] overflow-hidden border border-white/8">

@@ -1,10 +1,11 @@
 import React from 'react';
-import { Check, FilePlay, Layers, Mic, Music, PenLine, Plus } from 'lucide-react';
+import { Check, FilePlay, Layers, Mic, Music, PenLine, Plus, SlidersHorizontal } from 'lucide-react';
 
 export type SideActionId = 'media' | 'layers' | 'audio' | 'rec' | 'inspector' | null;
 
 interface SideActionWheelProps {
   activeAction: SideActionId;
+  hasSelectedClip?: boolean;
   thumbnailSaved?: boolean;
   onCaptureThumbnail: () => void;
   onSelectMedia: () => void;
@@ -12,10 +13,12 @@ interface SideActionWheelProps {
   onSelectAudio: () => void;
   onSelectRec: () => void;
   onOpenQuickWheel: () => void;
+  onSelectInspector: () => void;
 }
 
 export const SideActionWheel: React.FC<SideActionWheelProps> = ({
   activeAction,
+  hasSelectedClip = false,
   thumbnailSaved = false,
   onCaptureThumbnail,
   onSelectMedia,
@@ -23,6 +26,7 @@ export const SideActionWheel: React.FC<SideActionWheelProps> = ({
   onSelectAudio,
   onSelectRec,
   onOpenQuickWheel,
+  onSelectInspector,
 }) => {
   const spokeClass = (active: boolean) =>
     `flex flex-col items-center justify-center gap-0.5 rounded-xl p-1.5 text-[10px] font-medium transition-colors cursor-pointer select-none ${
@@ -123,6 +127,24 @@ export const SideActionWheel: React.FC<SideActionWheelProps> = ({
           </span>
         </div>
       </div>
+
+      {/* Edit / AI Inspector Button below the wheel */}
+      <button
+        type="button"
+        onClick={onSelectInspector}
+        title={hasSelectedClip ? 'Edit Selected Clip & AI Tools' : 'Project Settings & AI Tools'}
+        aria-label={hasSelectedClip ? 'Edit / AI' : 'Settings'}
+        className={`mt-2.5 flex flex-col items-center justify-center gap-1 rounded-xl px-4 py-1.5 text-[11px] font-medium border transition-colors cursor-pointer select-none shrink-0 ${
+          activeAction === 'inspector'
+            ? 'bg-amber-500/15 border-amber-500/50 text-amber-400'
+            : 'bg-[#11141B] border-white/10 text-slate-200 hover:border-amber-400/50 hover:text-amber-400'
+        }`}
+      >
+        <SlidersHorizontal className="w-[18px] h-[18px]" />
+        <span className="leading-none whitespace-nowrap">
+          {hasSelectedClip ? 'Edit / AI' : 'Settings'}
+        </span>
+      </button>
     </aside>
   );
 };

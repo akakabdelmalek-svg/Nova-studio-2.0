@@ -2042,7 +2042,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 ) : (
                   <div className="space-y-1.5 max-h-52 overflow-y-auto pr-0.5">
                     {customTextFormats.map((fmt) => {
-                      const hex = fmt.style.bgColor.replace('#', '');
+                      const rawHex = fmt.style.bgColor.replace('#', '');
+                      const hex =
+                        rawHex.length === 3
+                          ? rawHex
+                              .split('')
+                              .map((ch) => ch + ch)
+                              .join('')
+                          : rawHex;
                       const r = parseInt(hex.slice(0, 2) || '0', 16) || 0;
                       const g = parseInt(hex.slice(2, 4) || '0', 16) || 0;
                       const b = parseInt(hex.slice(4, 6) || '0', 16) || 0;

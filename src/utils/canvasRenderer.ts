@@ -1810,17 +1810,19 @@ function computeFittedScale(
   isMainTrack: boolean,
   mediaFitMode: MediaFitMode = 'fill'
 ): number {
+  const mw = Math.max(1, mediaW);
+  const mh = Math.max(1, mediaH);
   if (!isMainTrack) {
-    return Math.min((canvasW * 0.48) / mediaW, (canvasH * 0.48) / mediaH);
+    return Math.min((canvasW * 0.48) / mw, (canvasH * 0.48) / mh);
   }
   if (mediaFitMode === 'fit') {
-    return Math.min(canvasW / mediaW, canvasH / mediaH);
+    return Math.min(canvasW / mw, canvasH / mh);
   }
   if (mediaFitMode === 'original') {
-    return Math.min(1, Math.min(canvasW / mediaW, canvasH / mediaH) * 0.9);
+    return Math.min(1, Math.min(canvasW / mw, canvasH / mh) * 0.9);
   }
   // 'fill' (cover)
-  return Math.max(canvasW / mediaW, canvasH / mediaH);
+  return Math.max(canvasW / mw, canvasH / mh);
 }
 
 export function measureClipLocalBounds(
@@ -2370,16 +2372,23 @@ function drawText(
   lines.forEach((line, idx) => {
     const yPos = (idx - (lines.length - 1) / 2) * lineHeight;
     if (t.strokeWidth > 0) {
+      ctx.save();
+      ctx.shadowColor = 'transparent';
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetY = 0;
       ctx.lineJoin = 'round';
       ctx.lineWidth = t.strokeWidth * scaleFactor * 2;
       ctx.strokeStyle = t.strokeColor;
       ctx.strokeText(line, 0, yPos);
+      ctx.restore();
     }
+    ctx.save();
     ctx.shadowColor = 'rgba(0,0,0,0.45)';
     ctx.shadowBlur = 10 * scaleFactor;
     ctx.shadowOffsetY = 2 * scaleFactor;
     ctx.fillStyle = t.color;
     ctx.fillText(line, 0, yPos);
+    ctx.restore();
   });
 }
 

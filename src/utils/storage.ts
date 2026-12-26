@@ -27,8 +27,14 @@ export interface StoredMediaBlob {
   blob: Blob;
 }
 
+let cachedDbPromise: Promise<IDBDatabase> | null = null;
+
 function openDB(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  if (typeof indexedDB === 'undefined') {
+    return Promise.reject(new Error('IndexedDB is unavailable in this environment.'));
+  }
+  if (cachedDbPromise) return cachedDbPromise;
+  cachedDbPromise = new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
@@ -48,9 +54,27 @@ function openDB(): Promise<IDBDatabase> {
         db.createObjectStore(STORE_TEXT_FORMATS, { keyPath: 'id' });
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => {
+        db.close();
+        cachedDbPromise = null;
+      };
+      db.onclose = () => {
+        cachedDbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      cachedDbPromise = null;
+      reject(req.error);
+    };
+    req.onblocked = () => {
+      cachedDbPromise = null;
+      reject(new Error('IndexedDB upgrade was blocked by another tab.'));
+    };
   });
+  return cachedDbPromise;
 }
 
 export async function saveProjectToDB(project: ProjectState): Promise<void> {

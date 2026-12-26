@@ -116,7 +116,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   };
 
   return (
-    <div className="nova-theme-root h-[100dvh] w-screen overflow-y-auto bg-[#0B0D11] text-[#F1F3F7] flex flex-col pb-safe">
+    <div className="nova-theme-root h-[100dvh] w-full max-w-full overflow-x-hidden overflow-y-auto bg-[#0B0D11] text-[#F1F3F7] flex flex-col pb-safe">
       {/* Clean 3-Zone Top Header */}
       <header className="h-14 shrink-0 sticky top-0 z-20 bg-[#11141B]/95 backdrop-blur-sm border-b border-white/8 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-6">
         <div className="flex items-center gap-2 shrink-0 min-w-0">

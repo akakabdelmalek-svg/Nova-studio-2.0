@@ -411,7 +411,7 @@ export default function App() {
 
   const handleSeek = useCallback(
     (time: number) => {
-      const clamped = Math.max(0, Math.min(Math.max(totalDuration, 24), time));
+      const clamped = Math.max(0, Math.min(totalDuration, time));
       setPlayheadTime(clamped);
       if (isPlaying) {
         playStartRef.current = { wallMs: performance.now(), timelineSec: clamped };
@@ -521,46 +521,53 @@ export default function App() {
 
   const handleImportRecordedAudio = useCallback(
     async (blob: Blob, name: string) => {
-      const file = new File([blob], `${name}.webm`, { type: blob.type || 'audio/webm' });
-      const { asset } = await loadLocalMediaFile(file);
-      asset.name = name;
-      await saveMediaBlobToDB({
-        id: asset.id,
-        name: file.name,
-        type: file.type,
-        blob,
-      });
-      setAssets((prev) => [asset, ...prev]);
+      try {
+        const file = new File([blob], `${name}.webm`, { type: blob.type || 'audio/webm' });
+        const { asset } = await loadLocalMediaFile(file);
+        asset.name = name;
+        await saveMediaBlobToDB({
+          id: asset.id,
+          name: file.name,
+          type: file.type,
+          blob,
+        });
+        setAssets((prev) => [asset, ...prev]);
 
-      // Automatically insert at playhead onto Audio track
-      const audioTrack = project.tracks.find((t) => t.type === 'audio');
-      if (audioTrack) {
-        const newClip: TimelineClip = {
-          id: uid('clip'),
-          trackId: audioTrack.id,
-          assetId: asset.id,
-          kind: 'audio',
-          name: asset.name,
-          startTime: Number(playheadTime.toFixed(2)),
-          duration: Math.max(MIN_CLIP_DUR, Number(asset.duration.toFixed(2))),
-          sourceOffset: 0,
-          sourceDuration: asset.duration,
-          speed: 1,
-          volume: 100,
-          fadeIn: 0.1,
-          fadeOut: 0.2,
-          muted: false,
-          transform: createDefaultTransform(),
-          color: createDefaultColor(),
-          chromaKey: createDefaultChromaKey(),
-          inAnimation: 'none',
-          outAnimation: 'none',
-          inAnimDuration: 0,
-          outAnimDuration: 0,
-          transitionIn: { type: 'none', duration: 0.5 },
-        };
-        commitProjectChange((prev) => ({ ...prev, clips: [...prev.clips, newClip] }));
-        setSelectedClipId(newClip.id);
+        // Automatically insert at playhead onto Audio track
+        const audioTrack = project.tracks.find((t) => t.type === 'audio');
+        if (audioTrack) {
+          const newClip: TimelineClip = {
+            id: uid('clip'),
+            trackId: audioTrack.id,
+            assetId: asset.id,
+            kind: 'audio',
+            name: asset.name,
+            startTime: Number(playheadTime.toFixed(2)),
+            duration: Math.max(MIN_CLIP_DUR, Number(asset.duration.toFixed(2))),
+            sourceOffset: 0,
+            sourceDuration: asset.duration,
+            speed: 1,
+            volume: 100,
+            fadeIn: 0.1,
+            fadeOut: 0.2,
+            muted: false,
+            transform: createDefaultTransform(),
+            color: createDefaultColor(),
+            chromaKey: createDefaultChromaKey(),
+            inAnimation: 'none',
+            outAnimation: 'none',
+            inAnimDuration: 0,
+            outAnimDuration: 0,
+            transitionIn: { type: 'none', duration: 0.5 },
+          };
+          commitProjectChange((prev) => ({ ...prev, clips: [...prev.clips, newClip] }));
+          setSelectedClipId(newClip.id);
+        }
+      } catch (err) {
+        setAiStatusMessage({
+          type: 'error',
+          text: err instanceof Error ? err.message : 'Could not import voiceover recording.',
+        });
       }
     },
     [project.tracks, playheadTime, commitProjectChange]
@@ -1352,6 +1359,15 @@ export default function App() {
   // Keyboard Shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        activeView !== 'editor' ||
+        showExportModal ||
+        showProjectsModal ||
+        showShortcutsModal ||
+        showThemeModal
+      ) {
+        return;
+      }
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -1396,6 +1412,11 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    activeView,
+    showExportModal,
+    showProjectsModal,
+    showShortcutsModal,
+    showThemeModal,
     togglePlay,
     handleSplitClip,
     handleDeleteClip,
@@ -1906,6 +1927,7 @@ export default function App() {
         {/* Right-Side Iconic KineMaster Circular Wheel (Tablet, Landscape & Desktop) */}
         <SideActionWheel
           activeAction={activeSideAction}
+          hasSelectedClip={Boolean(selectedClip)}
           thumbnailSaved={thumbnailSaved}
           onCaptureThumbnail={handleCaptureThumbnail}
           onSelectMedia={() => handleSideDrawerAction('media')}
@@ -1916,6 +1938,7 @@ export default function App() {
             setSidePanelMode('media');
           }}
           onOpenQuickWheel={() => setQuickWheelOpen(true)}
+          onSelectInspector={handleSideInspectorAction}
         />
       </main>
 
@@ -2218,9 +2241,11 @@ export default function App() {
           currentProjectId={project.id}
           onSelectProject={(p) => {
             stopPlayback();
-            setProject(p);
+            const packed = packMainTrack(p);
+            lastSavedStampRef.current = packed.updatedAt;
+            setProject(packed);
             setPlayheadTime(0);
-            setSelectedClipId(p.clips[0]?.id || null);
+            setSelectedClipId(packed.clips[0]?.id || null);
             setUndoStack([]);
             setRedoStack([]);
             setShowProjectsModal(false);
@@ -2231,6 +2256,7 @@ export default function App() {
             await saveProjectToDB(blank).catch(() => {});
             const list = await listProjectsFromDB().catch(() => [blank]);
             setSavedProjects(list);
+            lastSavedStampRef.current = blank.updatedAt;
             setProject(blank);
             setPlayheadTime(0);
             setSelectedClipId(null);
@@ -2244,6 +2270,7 @@ export default function App() {
             await saveProjectToDB(starter).catch(() => {});
             const list = await listProjectsFromDB().catch(() => [starter]);
             setSavedProjects(list);
+            lastSavedStampRef.current = starter.updatedAt;
             setProject(starter);
             setPlayheadTime(0);
             setSelectedClipId(starter.clips[0]?.id || null);

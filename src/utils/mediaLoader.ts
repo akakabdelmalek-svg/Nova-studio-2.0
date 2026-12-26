@@ -144,25 +144,54 @@ async function extractVideoThumbnails(videoUrl: string, duration: number, count 
 
     const thumbnails: string[] = [];
     let currentIdx = 0;
+    let settled = false;
+    let timeoutId: number | null = null;
+
+    const finish = (result: { width: number; height: number; thumbnails: string[] }) => {
+      if (settled) return;
+      settled = true;
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+      video.onloadeddata = null;
+      video.onseeked = null;
+      video.onerror = null;
+      video.removeAttribute('src');
+      video.load();
+      resolve(result);
+    };
+
+    timeoutId = window.setTimeout(() => {
+      finish({ width: video.videoWidth || 1280, height: video.videoHeight || 720, thumbnails });
+    }, 5000);
 
     video.onloadeddata = () => {
+      if (settled) return;
       const w = video.videoWidth || 640;
       const h = video.videoHeight || 360;
       const canvas = document.createElement('canvas');
       canvas.width = 160;
       canvas.height = Math.max(90, Math.round((160 * h) / w));
       const ctx = canvas.getContext('2d');
+      const safeDur = Number.isFinite(duration) && duration > 0 ? duration : 1;
 
       const captureNext = () => {
+        if (settled) return;
         if (currentIdx >= count) {
-          resolve({ width: w, height: h, thumbnails });
+          finish({ width: w, height: h, thumbnails });
           return;
         }
-        const targetTime = Math.min(Math.max(0.05, (duration * (currentIdx + 0.5)) / count), Math.max(0.1, duration - 0.1));
-        video.currentTime = targetTime;
+        const targetTime = Math.min(
+          Math.max(0.05, (safeDur * (currentIdx + 0.5)) / count),
+          Math.max(0.05, safeDur - 0.05)
+        );
+        try {
+          video.currentTime = targetTime;
+        } catch {
+          finish({ width: w, height: h, thumbnails });
+        }
       };
 
       video.onseeked = () => {
+        if (settled) return;
         if (ctx) {
           ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
           try {
@@ -179,7 +208,7 @@ async function extractVideoThumbnails(videoUrl: string, duration: number, count 
     };
 
     video.onerror = () => {
-      resolve({ width: 1280, height: 720, thumbnails: [] });
+      finish({ width: 1280, height: 720, thumbnails: [] });
     };
   });
 }
@@ -196,9 +225,21 @@ export async function loadLocalMediaFile(
     const duration = await new Promise<number>((resolve) => {
       const v = document.createElement('video');
       v.preload = 'metadata';
+      let done = false;
+      const finish = (d: number) => {
+        if (done) return;
+        done = true;
+        window.clearTimeout(timer);
+        v.onloadedmetadata = null;
+        v.onerror = null;
+        v.removeAttribute('src');
+        v.load();
+        resolve(d);
+      };
+      const timer = window.setTimeout(() => finish(5), 4000);
+      v.onloadedmetadata = () => finish(Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 5);
+      v.onerror = () => finish(5);
       v.src = url;
-      v.onloadedmetadata = () => resolve(Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 5);
-      v.onerror = () => resolve(5);
     });
 
     const { width, height, thumbnails } = await extractVideoThumbnails(url, duration, 5);
@@ -240,9 +281,21 @@ export async function loadLocalMediaFile(
     } catch {
       const duration = await new Promise<number>((resolve) => {
         const a = document.createElement('audio');
+        let done = false;
+        const finish = (d: number) => {
+          if (done) return;
+          done = true;
+          window.clearTimeout(timer);
+          a.onloadedmetadata = null;
+          a.onerror = null;
+          a.removeAttribute('src');
+          a.load();
+          resolve(d);
+        };
+        const timer = window.setTimeout(() => finish(10), 4000);
+        a.onloadedmetadata = () => finish(Number.isFinite(a.duration) && a.duration > 0 ? a.duration : 10);
+        a.onerror = () => finish(10);
         a.src = url;
-        a.onloadedmetadata = () => resolve(Number.isFinite(a.duration) ? a.duration : 10);
-        a.onerror = () => resolve(10);
       });
       return {
         blob: file,
@@ -264,9 +317,19 @@ export async function loadLocalMediaFile(
 
   const dims = await new Promise<{ width: number; height: number }>((resolve) => {
     const img = new Image();
+    let done = false;
+    const finish = (w: number, h: number) => {
+      if (done) return;
+      done = true;
+      window.clearTimeout(timer);
+      img.onload = null;
+      img.onerror = null;
+      resolve({ width: w || 1280, height: h || 720 });
+    };
+    const timer = window.setTimeout(() => finish(1280, 720), 4000);
+    img.onload = () => finish(img.naturalWidth, img.naturalHeight);
+    img.onerror = () => finish(1280, 720);
     img.src = url;
-    img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight });
-    img.onerror = () => resolve({ width: 1280, height: 720 });
   });
 
   return {

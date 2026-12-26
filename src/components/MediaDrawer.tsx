@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Film,
@@ -282,6 +282,22 @@ export const MediaDrawer: React.FC<MediaDrawerProps> = ({
       setVoiceError('Microphone access denied or unavailable.');
     }
   };
+
+  useEffect(() => {
+    return () => {
+      const recorder = mediaRecorderRef.current;
+      if (recorder && recorder.state !== 'inactive') {
+        recorder.onstop = () => {
+          recorder.stream.getTracks().forEach((t) => t.stop());
+        };
+        try {
+          recorder.stop();
+        } catch {
+          recorder.stream.getTracks().forEach((t) => t.stop());
+        }
+      }
+    };
+  }, []);
 
   return (
     <aside
@@ -793,7 +809,14 @@ export const MediaDrawer: React.FC<MediaDrawerProps> = ({
                   </span>
                 </div>
                 {customTextFormats.map((fmt) => {
-                  const hex = fmt.style.bgColor.replace('#', '');
+                  const rawHex = fmt.style.bgColor.replace('#', '');
+                  const hex =
+                    rawHex.length === 3
+                      ? rawHex
+                          .split('')
+                          .map((ch) => ch + ch)
+                          .join('')
+                      : rawHex;
                   const r = parseInt(hex.slice(0, 2) || '0', 16) || 0;
                   const g = parseInt(hex.slice(2, 4) || '0', 16) || 0;
                   const b = parseInt(hex.slice(4, 6) || '0', 16) || 0;

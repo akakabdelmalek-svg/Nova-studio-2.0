@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronFirst,
   ChevronLast,
+  ChevronLeft,
   ChevronRight,
   Copy,
   Eye,
@@ -124,11 +125,14 @@ export const Timeline: React.FC<TimelineProps> = ({
   onReorderMainClip,
 }) => {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const desktopToolbarRef = useRef<HTMLDivElement>(null);
+  const mobileToolbarRef = useRef<HTMLDivElement>(null);
   const directImportRef = useRef<HTMLInputElement>(null);
   const directTargetRef = useRef<'auto' | 'video' | 'overlay' | 'audio'>('auto');
   const programmaticScrollRef = useRef(false);
   const userScrollLockRef = useRef(0);
   const [laneViewportW, setLaneViewportW] = useState(400);
+  const [toolbarScrollState, setToolbarScrollState] = useState({ left: false, right: false });
   const [snapGuideTime, setSnapGuideTime] = useState<number | null>(null);
   const [activeTrim, setActiveTrim] = useState<{
     clipId: string;
@@ -170,6 +174,65 @@ export const Timeline: React.FC<TimelineProps> = ({
       window.removeEventListener('orientationchange', onResize);
     };
   }, []);
+
+  useEffect(() => {
+    const updateScrollState = () => {
+      const el = desktopToolbarRef.current;
+      if (!el) return;
+      const canLeft = el.scrollLeft > 1;
+      const canRight = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+      setToolbarScrollState((prev) =>
+        prev.left === canLeft && prev.right === canRight
+          ? prev
+          : { left: canLeft, right: canRight }
+      );
+    };
+
+    const attachWheel = (el: HTMLDivElement | null, notifyDesktop: boolean) => {
+      if (!el) return () => {};
+      const onWheel = (e: WheelEvent) => {
+        if (el.scrollWidth <= el.clientWidth + 1) return;
+        const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+        if (delta === 0) return;
+        e.preventDefault();
+        el.scrollLeft += delta;
+        if (notifyDesktop) updateScrollState();
+      };
+      const onScroll = () => {
+        if (notifyDesktop) updateScrollState();
+      };
+      el.addEventListener('wheel', onWheel, { passive: false });
+      el.addEventListener('scroll', onScroll, { passive: true });
+      return () => {
+        el.removeEventListener('wheel', onWheel);
+        el.removeEventListener('scroll', onScroll);
+      };
+    };
+
+    const cleanupDesktop = attachWheel(desktopToolbarRef.current, true);
+    const cleanupMobile = attachWheel(mobileToolbarRef.current, false);
+
+    const desktopEl = desktopToolbarRef.current;
+    const ro =
+      typeof ResizeObserver !== 'undefined' && desktopEl
+        ? new ResizeObserver(updateScrollState)
+        : null;
+    if (ro && desktopEl) ro.observe(desktopEl);
+
+    updateScrollState();
+    window.addEventListener('resize', updateScrollState);
+
+    return () => {
+      cleanupDesktop();
+      cleanupMobile();
+      ro?.disconnect();
+      window.removeEventListener('resize', updateScrollState);
+    };
+  }, [sidebarCollapsed, selectedClipId, isPortraitMobile]);
+
+  const scrollDesktopToolbarBy = (delta: number) => {
+    desktopToolbarRef.current?.scrollBy({ left: delta, behavior: 'smooth' });
+  };
 
   const maxTimelineHeight = Math.max(
     120,
@@ -217,7 +280,8 @@ export const Timeline: React.FC<TimelineProps> = ({
 
     const onMove = (ev: PointerEvent) => {
       const dy = startY - ev.clientY;
-      const maxNow = Math.max(160, Math.floor(window.innerHeight * 0.68));
+      const vh = window.innerHeight;
+      const maxNow = Math.max(120, Math.min(Math.floor(vh * 0.6), Math.max(120, vh - 180)));
       latestHeight = Math.max(
         MIN_TIMELINE_HEIGHT,
         Math.min(maxNow, Math.round(startHeight + dy))
@@ -359,9 +423,11 @@ export const Timeline: React.FC<TimelineProps> = ({
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   const findSnapPoints = (excludeClipId: string): number[] => {
@@ -523,10 +589,12 @@ export const Timeline: React.FC<TimelineProps> = ({
       setActiveTrim(null);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   return (
@@ -657,7 +725,22 @@ export const Timeline: React.FC<TimelineProps> = ({
         <span className="h-5 w-px bg-white/10 shrink-0" aria-hidden="true" />
 
         {/* Internally Scrollable Secondary Editing Controls */}
-        <div className="flex-1 min-w-0 flex items-center justify-start xl:justify-end gap-1 lg:gap-1.5 overflow-x-auto no-scrollbar py-0">
+        <div className="relative flex-1 min-w-0 h-full flex items-center">
+          {toolbarScrollState.left && (
+            <button
+              type="button"
+              onClick={() => scrollDesktopToolbarBy(-180)}
+              title="Scroll controls left"
+              aria-label="Scroll controls left"
+              className="absolute left-0 z-10 h-full w-7 flex items-center justify-start pl-0.5 bg-gradient-to-r from-[#0E1117] via-[#0E1117]/90 to-transparent text-slate-300 hover:text-white cursor-pointer"
+            >
+              <ChevronLeft className="w-4 h-4 drop-shadow" />
+            </button>
+          )}
+          <div
+            ref={desktopToolbarRef}
+            className="flex-1 min-w-0 flex items-center justify-start gap-1 lg:gap-1.5 overflow-x-auto overflow-y-hidden py-1 pr-1 [scrollbar-width:thin] [scrollbar-color:rgba(148,163,184,0.35)_transparent]"
+          >
           {onToggleSidebar && (
             <button
               type="button"
@@ -832,6 +915,18 @@ export const Timeline: React.FC<TimelineProps> = ({
               <ZoomIn className="w-3.5 h-3.5" />
             </button>
           </div>
+          </div>
+          {toolbarScrollState.right && (
+            <button
+              type="button"
+              onClick={() => scrollDesktopToolbarBy(180)}
+              title="Scroll controls right"
+              aria-label="Scroll controls right"
+              className="absolute right-0 z-10 h-full w-7 flex items-center justify-end pr-0.5 bg-gradient-to-l from-[#0E1117] via-[#0E1117]/90 to-transparent text-slate-300 hover:text-white cursor-pointer"
+            >
+              <ChevronRight className="w-4 h-4 drop-shadow" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -938,7 +1033,10 @@ export const Timeline: React.FC<TimelineProps> = ({
         </div>
 
         {/* Row 2: Internally Scrollable Secondary Editing Controls */}
-        <div className="h-9 px-2 border-b border-white/8 flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar">
+        <div
+          ref={mobileToolbarRef}
+          className="h-9 px-2 border-b border-white/8 flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar touch-pan-x"
+        >
           {onToggleSidebar && (
             <button
               type="button"

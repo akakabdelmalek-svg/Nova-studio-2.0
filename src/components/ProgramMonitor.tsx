@@ -259,19 +259,24 @@ export const ProgramMonitor: React.FC<ProgramMonitorProps> = ({
         vid.muted = shouldMute;
         vid.volume = Math.max(0, Math.min(1, (clip.volume / 100) * masterVolume));
 
+        const hasValidDur = Number.isFinite(vid.duration) && vid.duration > 0;
+        const clampedTarget = hasValidDur
+          ? Math.max(0, Math.min(targetTime, Math.max(0, vid.duration - 0.05)))
+          : Math.max(0, targetTime);
+
         if (isPlaying) {
           if (vid.paused) {
-            if (Math.abs(vid.currentTime - targetTime) > 0.2) {
-              vid.currentTime = Math.min(targetTime, Math.max(0, vid.duration - 0.05));
+            if (hasValidDur && Math.abs(vid.currentTime - clampedTarget) > 0.2) {
+              vid.currentTime = clampedTarget;
             }
             void vid.play().catch(() => {});
-          } else if (Math.abs(vid.currentTime - targetTime) > 0.35) {
-            vid.currentTime = targetTime;
+          } else if (hasValidDur && Math.abs(vid.currentTime - clampedTarget) > 0.35) {
+            vid.currentTime = clampedTarget;
           }
         } else {
           if (!vid.paused) vid.pause();
-          if (Math.abs(vid.currentTime - targetTime) > 0.04) {
-            vid.currentTime = Math.min(targetTime, Math.max(0, (vid.duration || 10) - 0.05));
+          if (hasValidDur && Math.abs(vid.currentTime - clampedTarget) > 0.04) {
+            vid.currentTime = clampedTarget;
           }
         }
       } else if (!vid.paused) {
@@ -689,7 +694,7 @@ export const ProgramMonitor: React.FC<ProgramMonitorProps> = ({
       {isFullscreen && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
-          className={`absolute inset-x-0 bottom-0 z-30 flex flex-col gap-2 px-3 sm:px-6 pt-12 pb-3 sm:pb-5 pb-safe bg-gradient-to-t from-black/90 via-black/55 to-transparent transition-opacity duration-200 ${
+          className={`absolute inset-x-0 bottom-0 z-30 flex flex-col gap-2 px-3 sm:px-6 pt-12 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-[max(1.25rem,env(safe-area-inset-bottom))] bg-gradient-to-t from-black/90 via-black/55 to-transparent transition-opacity duration-200 ${
             fsControlsVisible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
           }`}
         >

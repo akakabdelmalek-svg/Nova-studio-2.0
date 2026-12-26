@@ -106,8 +106,10 @@ export function applyMagneticClipUpdate(
   const isMain = videoTrackIds.has(oldClip.trackId);
 
   const rawUpdated = updater(oldClip);
-  const safeDur = round3(Math.max(MIN_CLIP_DUR, rawUpdated.duration));
-  const safeStart = round3(Math.max(0, rawUpdated.startTime));
+  const rawDur = Number.isFinite(rawUpdated.duration) ? rawUpdated.duration : oldClip.duration;
+  const rawStart = Number.isFinite(rawUpdated.startTime) ? rawUpdated.startTime : oldClip.startTime;
+  const safeDur = round3(Math.max(MIN_CLIP_DUR, rawDur));
+  const safeStart = round3(Math.max(0, rawStart));
   const updated: TimelineClip = {
     ...rawUpdated,
     duration: safeDur,
