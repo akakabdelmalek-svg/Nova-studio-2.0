@@ -187,12 +187,30 @@ function seekVideoExact(
   });
 }
 
+const exportSinkMap = new WeakMap<MediaElementCache, HTMLDivElement>();
+
 function createPerClipVideoCache(
   project: ProjectState,
   assetsMap: Map<string, MediaAsset>
 ): MediaElementCache {
   const cache = createMediaCache();
   cache.clipVideos = new Map();
+
+  let sink: HTMLDivElement | null = null;
+  if (typeof document !== 'undefined' && document.body) {
+    sink = document.createElement('div');
+    sink.setAttribute('aria-hidden', 'true');
+    sink.style.position = 'fixed';
+    sink.style.left = '-9999px';
+    sink.style.top = '-9999px';
+    sink.style.width = '4px';
+    sink.style.height = '4px';
+    sink.style.opacity = '0.001';
+    sink.style.pointerEvents = 'none';
+    sink.style.overflow = 'hidden';
+    document.body.appendChild(sink);
+    exportSinkMap.set(cache, sink);
+  }
 
   for (const clip of project.clips) {
     if (clip.kind !== 'video' || !clip.assetId) continue;
@@ -206,6 +224,9 @@ function createPerClipVideoCache(
     vid.playsInline = true;
     vid.preload = 'auto';
     vid.muted = true;
+    vid.style.width = '2px';
+    vid.style.height = '2px';
+    sink?.appendChild(vid);
     cache.clipVideos.set(clip.id, vid);
     if (!cache.videos.has(asset.id)) {
       cache.videos.set(asset.id, vid);
@@ -223,6 +244,7 @@ function disposeMediaCache(cache: MediaElementCache): void {
     try {
       v.pause();
       v.muted = true;
+      v.parentNode?.removeChild(v);
       v.removeAttribute('src');
       v.load();
     } catch {
@@ -235,6 +257,15 @@ function disposeMediaCache(cache: MediaElementCache): void {
   cache.videos.clear();
   cache.lastVideoFrames?.clear();
   cache.images.clear();
+  const sink = exportSinkMap.get(cache);
+  if (sink) {
+    try {
+      sink.parentNode?.removeChild(sink);
+    } catch {
+      // ignore
+    }
+    exportSinkMap.delete(cache);
+  }
 }
 
 function scheduleBufferClip(

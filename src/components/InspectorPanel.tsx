@@ -60,6 +60,7 @@ import {
 } from '../utils/defaults';
 import {
   ALL_BUILTIN_FONTS,
+  FONT_FILE_INPUT_ACCEPT,
   FontCategory,
   FontOption,
   buildCanvasFontCss,
@@ -79,7 +80,7 @@ interface InspectorPanelProps {
   customTextFormats?: CustomTextFormatRecord[];
   autoFocusTextToken?: number;
   onSeek: (time: number) => void;
-  onImportFonts?: (files: FileList) => void;
+  onImportFonts?: (files: FileList | File[]) => void;
   onDeleteCustomFont?: (fontId: string) => void;
   onSaveCustomTextFormat?: (name: string, style: TextStyle) => void;
   onDeleteCustomTextFormat?: (formatId: string) => void;
@@ -1687,12 +1688,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       ref={fontInputRef}
                       type="file"
                       multiple
-                      accept=".ttf,.otf,.woff,.woff2,font/ttf,font/otf,font/woff,font/woff2"
+                      accept={FONT_FILE_INPUT_ACCEPT}
                       className="hidden"
                       onChange={(e) => {
-                        if (e.target.files && e.target.files.length > 0) {
-                          onImportFonts(e.target.files);
-                          e.target.value = '';
+                        const picked = e.target.files ? Array.from(e.target.files) : [];
+                        e.target.value = '';
+                        if (picked.length > 0) {
+                          onImportFonts(picked);
                         }
                       }}
                     />

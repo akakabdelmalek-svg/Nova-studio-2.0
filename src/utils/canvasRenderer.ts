@@ -24,6 +24,8 @@ export interface MediaElementCache {
   videos: Map<string, HTMLVideoElement>;
   clipVideos?: Map<string, HTMLVideoElement>;
   lastVideoFrames?: Map<string, HTMLCanvasElement>;
+  wakingVideoClips?: Set<string>;
+  frameProbeCanvas?: HTMLCanvasElement;
   chromaStageCanvas?: HTMLCanvasElement;
   chromaBufferCanvas?: HTMLCanvasElement;
   aiMaskStageCanvas?: HTMLCanvasElement;
@@ -42,11 +44,21 @@ export function createMediaCache(): MediaElementCache {
     videos: new Map(),
     clipVideos: new Map(),
     lastVideoFrames: new Map(),
+    wakingVideoClips: new Set(),
   };
 }
 
 function shouldUseAnonymousCors(url: string): boolean {
   return /^https?:/i.test(url);
+}
+
+function isBrokenVideoElement(vid: HTMLVideoElement | undefined): boolean {
+  if (!vid) return true;
+  return Boolean(
+    vid.error ||
+    !vid.getAttribute('src') ||
+    vid.networkState === HTMLMediaElement.NETWORK_NO_SOURCE
+  );
 }
 
 export function getOrCreateImage(cache: MediaElementCache, asset: MediaAsset): HTMLImageElement | null {
@@ -66,6 +78,10 @@ export function getOrCreateImage(cache: MediaElementCache, asset: MediaAsset): H
 export function getOrCreateVideo(cache: MediaElementCache, asset: MediaAsset): HTMLVideoElement | null {
   if (!asset.url) return null;
   let vid = cache.videos.get(asset.id);
+  if (vid && (isBrokenVideoElement(vid) || vid.getAttribute('src') !== asset.url)) {
+    vid = undefined;
+    cache.videos.delete(asset.id);
+  }
   if (!vid) {
     vid = document.createElement('video');
     if (shouldUseAnonymousCors(asset.url)) {
@@ -90,6 +106,19 @@ export function ensureClipVideo(
     cache.clipVideos = new Map();
   }
   let vid = cache.clipVideos.get(clipId);
+  if (vid && isBrokenVideoElement(vid)) {
+    try {
+      vid.pause();
+      vid.parentNode?.removeChild(vid);
+    } catch {
+      // ignore
+    }
+    cache.clipVideos.delete(clipId);
+    if (cache.videos.get(asset.id) === vid) {
+      cache.videos.delete(asset.id);
+    }
+    vid = undefined;
+  }
   if (!vid) {
     vid = document.createElement('video');
     if (shouldUseAnonymousCors(asset.url)) {
@@ -100,16 +129,19 @@ export function ensureClipVideo(
     vid.preload = 'auto';
     vid.muted = true;
     cache.clipVideos.set(clipId, vid);
-    if (!cache.videos.has(asset.id)) {
+    const existingShared = cache.videos.get(asset.id);
+    if (!existingShared || isBrokenVideoElement(existingShared)) {
       cache.videos.set(asset.id, vid);
     }
   } else if (vid.getAttribute('src') !== asset.url) {
+    cache.lastVideoFrames?.delete(clipId);
     if (shouldUseAnonymousCors(asset.url)) {
       vid.crossOrigin = 'anonymous';
     } else {
       vid.removeAttribute('crossorigin');
     }
     vid.src = asset.url;
+    vid.load();
   }
   return vid;
 }
@@ -121,9 +153,40 @@ export function getVideoForClip(
 ): HTMLVideoElement | null {
   if (cache.clipVideos) {
     const dedicated = cache.clipVideos.get(clipId);
-    if (dedicated) return dedicated;
+    if (dedicated && !isBrokenVideoElement(dedicated)) return dedicated;
   }
   return getOrCreateVideo(cache, asset);
+}
+
+function inspectVideoFrameBlank(
+  cache: MediaElementCache,
+  vid: HTMLVideoElement
+): { hasAlpha: boolean; hasNonBlackColor: boolean } {
+  if (!cache.frameProbeCanvas) {
+    cache.frameProbeCanvas = document.createElement('canvas');
+    cache.frameProbeCanvas.width = 12;
+    cache.frameProbeCanvas.height = 12;
+  }
+  const p = cache.frameProbeCanvas;
+  const pctx = p.getContext('2d', { willReadFrequently: true });
+  if (!pctx) return { hasAlpha: true, hasNonBlackColor: true };
+  pctx.clearRect(0, 0, 12, 12);
+  pctx.drawImage(vid, 0, 0, 12, 12);
+  try {
+    const data = pctx.getImageData(0, 0, 12, 12).data;
+    let hasAlpha = false;
+    let hasNonBlackColor = false;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] > 8) hasAlpha = true;
+      if (data[i] > 4 || data[i + 1] > 4 || data[i + 2] > 4) {
+        hasNonBlackColor = true;
+        break;
+      }
+    }
+    return { hasAlpha, hasNonBlackColor };
+  } catch {
+    return { hasAlpha: true, hasNonBlackColor: true };
+  }
 }
 
 function captureVideoFrame(
@@ -137,6 +200,14 @@ function captureVideoFrame(
   if (!cache.lastVideoFrames) {
     cache.lastVideoFrames = new Map();
   }
+
+  const isWaking = Boolean(cache.wakingVideoClips?.has(clipId));
+  if (isWaking || vid.paused) {
+    const probe = inspectVideoFrameBlank(cache, vid);
+    if (!probe.hasAlpha) return null;
+    if (isWaking && !probe.hasNonBlackColor) return null;
+  }
+
   const maxDim = 1280;
   const scale = Math.min(1, maxDim / Math.max(vw, vh));
   const dw = Math.max(2, Math.round(vw * scale));
@@ -2436,15 +2507,25 @@ function drawVisualClip(
     let srcH = 0;
 
     if (vid && hasLiveReady && !vid.seeking) {
-      captureVideoFrame(cache, clip.id, vid);
-      sourceEl = vid;
-      srcW = vid.videoWidth;
-      srcH = vid.videoHeight;
+      const captured = captureVideoFrame(cache, clip.id, vid);
+      if (captured) {
+        sourceEl = vid;
+        srcW = vid.videoWidth;
+        srcH = vid.videoHeight;
+      } else if (cachedFrame && cachedFrame.width > 0 && cachedFrame.height > 0) {
+        sourceEl = cachedFrame;
+        srcW = cachedFrame.width;
+        srcH = cachedFrame.height;
+      } else if (isMainTrack) {
+        sourceEl = vid;
+        srcW = vid.videoWidth;
+        srcH = vid.videoHeight;
+      }
     } else if (cachedFrame && cachedFrame.width > 0 && cachedFrame.height > 0) {
       sourceEl = cachedFrame;
       srcW = cachedFrame.width;
       srcH = cachedFrame.height;
-    } else if (vid && hasLiveReady) {
+    } else if (vid && hasLiveReady && !cache.wakingVideoClips?.has(clip.id)) {
       sourceEl = vid;
       srcW = vid.videoWidth;
       srcH = vid.videoHeight;

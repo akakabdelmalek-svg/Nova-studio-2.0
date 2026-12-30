@@ -53,7 +53,7 @@ import {
   loadThemePreferences,
   saveThemePreferences,
 } from './utils/theme';
-import { loadCustomFontFace, readFontFileToRecord } from './utils/fonts';
+import { loadCustomFontFace, readFontFileToRecord, unloadCustomFontFace } from './utils/fonts';
 import { getBuiltInAssets, loadLocalMediaFile } from './utils/mediaLoader';
 import {
   createBlankProject,
@@ -459,9 +459,10 @@ export default function App() {
   }, []);
 
   const handleImportFonts = useCallback(
-    async (files: FileList) => {
+    async (files: FileList | File[]) => {
       const existing = customFonts.map((f) => f.family);
       const added: CustomFontRecord[] = [];
+      let hadError = false;
       for (const file of Array.from(files)) {
         try {
           const rec = await readFontFileToRecord(file, [
@@ -471,6 +472,7 @@ export default function App() {
           await saveCustomFontToDB(rec).catch(() => {});
           added.push(rec);
         } catch (err) {
+          hadError = true;
           setAiStatusMessage({
             type: 'error',
             text: err instanceof Error ? err.message : `Could not import font ${file.name}.`,
@@ -479,6 +481,12 @@ export default function App() {
       }
       if (added.length > 0) {
         setCustomFonts((prev) => [...added, ...prev]);
+        if (!hadError) {
+          setAiStatusMessage({
+            type: 'info',
+            text: `Imported font: ${added.map((a) => a.family).join(', ')}`,
+          });
+        }
         // Automatically apply newly imported font if a text clip is currently selected
         if (selectedClip && selectedClip.kind === 'text') {
           commitProjectChange((prev) => ({
@@ -496,6 +504,7 @@ export default function App() {
   );
 
   const handleDeleteCustomFont = useCallback(async (fontId: string) => {
+    unloadCustomFontFace(fontId);
     await deleteCustomFontFromDB(fontId).catch(() => {});
     setCustomFonts((prev) => prev.filter((f) => f.id !== fontId));
   }, []);
@@ -1766,8 +1775,10 @@ export default function App() {
         onSaveProject={handleSaveProject}
         onOpenHome={() => {
           stopPlayback();
-          lastSavedStampRef.current = project.updatedAt;
-          saveProjectToDB(project)
+          const snap = { ...project, updatedAt: Date.now() };
+          lastSavedStampRef.current = snap.updatedAt;
+          setSavedProjects((prev) => [snap, ...prev.filter((p) => p.id !== snap.id)]);
+          saveProjectToDB(snap)
             .then(() => listProjectsFromDB())
             .then((list) => setSavedProjects(list))
             .catch(() => {});
@@ -1809,8 +1820,10 @@ export default function App() {
           settingsActive={sidePanelMode === 'inspector'}
           onBackHome={() => {
             stopPlayback();
-            lastSavedStampRef.current = project.updatedAt;
-            saveProjectToDB(project)
+            const snap = { ...project, updatedAt: Date.now() };
+            lastSavedStampRef.current = snap.updatedAt;
+            setSavedProjects((prev) => [snap, ...prev.filter((p) => p.id !== snap.id)]);
+            saveProjectToDB(snap)
               .then(() => listProjectsFromDB())
               .then((list) => setSavedProjects(list))
               .catch(() => {});
@@ -2080,6 +2093,7 @@ export default function App() {
                 onApplyTransition={handleApplyTransition}
                 customFonts={customFonts}
                 onImportFonts={handleImportFonts}
+                fontStatusMessage={aiStatusMessage}
                 customTextFormats={customTextFormats}
                 onDeleteCustomTextFormat={(id) => void handleDeleteCustomTextFormat(id)}
               />
@@ -2159,6 +2173,7 @@ export default function App() {
               onApplyTransition={handleApplyTransition}
               customFonts={customFonts}
               onImportFonts={handleImportFonts}
+              fontStatusMessage={aiStatusMessage}
               customTextFormats={customTextFormats}
               onDeleteCustomTextFormat={(id) => void handleDeleteCustomTextFormat(id)}
             />

@@ -43,7 +43,7 @@ import {
   TRANSITION_PRESETS,
   formatTimecode,
 } from '../utils/defaults';
-import { buildCanvasFontCss } from '../utils/fonts';
+import { FONT_FILE_INPUT_ACCEPT, buildCanvasFontCss } from '../utils/fonts';
 import { EffectPreviewCanvas, TransitionPreviewCanvas } from './EffectTransitionPreview';
 
 export type DrawerTab =
@@ -79,7 +79,8 @@ interface MediaDrawerProps {
   onAddBlankText?: () => void;
   onApplyTransition: (type: TransitionType) => void;
   customFonts?: CustomFontRecord[];
-  onImportFonts?: (files: FileList) => void;
+  onImportFonts?: (files: FileList | File[]) => void;
+  fontStatusMessage?: { type: 'info' | 'error'; text: string } | null;
   customTextFormats?: CustomTextFormatRecord[];
   onDeleteCustomTextFormat?: (formatId: string) => void;
   controlledTab?: DrawerTab;
@@ -164,6 +165,7 @@ export const MediaDrawer: React.FC<MediaDrawerProps> = ({
   onApplyTransition,
   customFonts = [],
   onImportFonts,
+  fontStatusMessage = null,
   customTextFormats = [],
   onDeleteCustomTextFormat,
   controlledTab,
@@ -766,36 +768,50 @@ export const MediaDrawer: React.FC<MediaDrawerProps> = ({
               Start blank or pick a preset, then customize with Microsoft Word fonts or your own imported fonts in Style.
             </p>
             {onImportFonts && (
-              <div className="p-2.5 rounded-md bg-[#161A23] border border-white/8 flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <span className="text-xs font-semibold text-slate-200 block">Custom Fonts</span>
-                  <span className="text-[11px] text-slate-400 block truncate">
-                    {customFonts.length > 0
-                      ? `${customFonts.length} custom font${customFonts.length > 1 ? 's' : ''} loaded`
-                      : 'Import .ttf, .otf, .woff, .woff2'}
-                  </span>
-                </div>
-                <input
-                  ref={fontInputRef}
-                  type="file"
-                  multiple
-                  accept=".ttf,.otf,.woff,.woff2,font/ttf,font/otf,font/woff,font/woff2"
-                  className="hidden"
-                  onChange={(e) => {
-                    if (e.target.files && e.target.files.length > 0) {
-                      onImportFonts(e.target.files);
+              <div className="space-y-1.5">
+                <div className="p-2.5 rounded-md bg-[#161A23] border border-white/8 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="text-xs font-semibold text-slate-200 block">Custom Fonts</span>
+                    <span className="text-[11px] text-slate-400 block truncate">
+                      {customFonts.length > 0
+                        ? `${customFonts.length} custom font${customFonts.length > 1 ? 's' : ''} loaded`
+                        : 'Import .ttf, .otf, .woff, .woff2'}
+                    </span>
+                  </div>
+                  <input
+                    ref={fontInputRef}
+                    type="file"
+                    multiple
+                    accept={FONT_FILE_INPUT_ACCEPT}
+                    className="hidden"
+                    onChange={(e) => {
+                      const picked = e.target.files ? Array.from(e.target.files) : [];
                       e.target.value = '';
-                    }
-                  }}
-                />
-                <button
-                  type="button"
-                  onClick={() => fontInputRef.current?.click()}
-                  className="px-2.5 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-[#0B0D11] text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <Upload className="w-3 h-3" />
-                  <span>Import Font</span>
-                </button>
+                      if (picked.length > 0) {
+                        onImportFonts(picked);
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fontInputRef.current?.click()}
+                    className="px-2.5 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-[#0B0D11] text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Upload className="w-3 h-3" />
+                    <span>Import Font</span>
+                  </button>
+                </div>
+                {fontStatusMessage && (
+                  <div
+                    className={`p-2 rounded border text-[11px] leading-snug ${
+                      fontStatusMessage.type === 'error'
+                        ? 'bg-rose-500/10 border-rose-500/40 text-rose-300'
+                        : 'bg-sky-500/10 border-sky-500/35 text-sky-200'
+                    }`}
+                  >
+                    {fontStatusMessage.text}
+                  </div>
+                )}
               </div>
             )}
             {customTextFormats.length > 0 && (

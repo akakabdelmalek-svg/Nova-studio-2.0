@@ -237,6 +237,9 @@ export const ProgramMonitor: React.FC<ProgramMonitorProps> = ({
   })();
 
   const attachedVideosRef = useRef<WeakSet<HTMLVideoElement>>(new WeakSet());
+  const wokenVideosRef = useRef<WeakSet<HTMLVideoElement>>(new WeakSet());
+  const clipVideoMetaRef = useRef<Map<HTMLVideoElement, { clipId: string }>>(new Map());
+  const videoSinkRef = useRef<HTMLDivElement>(null);
   const redrawRafRef = useRef<number | null>(null);
   const latestRenderStateRef = useRef({
     project,
@@ -284,21 +287,146 @@ export const ProgramMonitor: React.FC<ProgramMonitorProps> = ({
     });
   }, []);
 
+  const wakeVideoElement = useCallback(
+    (clipId: string, vid: HTMLVideoElement, targetTime: number) => {
+      if (wokenVideosRef.current.has(vid)) return;
+      if (vid.readyState < 2 || vid.videoWidth <= 0) return;
+      if (latestRenderStateRef.current.isPlaying) {
+        wokenVideosRef.current.add(vid);
+        return;
+      }
+
+      wokenVideosRef.current.add(vid);
+      if (!mediaCache.wakingVideoClips) {
+        mediaCache.wakingVideoClips = new Set();
+      }
+      mediaCache.wakingVideoClips.add(clipId);
+
+      const wasMuted = vid.muted;
+      vid.muted = true;
+
+      let finished = false;
+      const finishWake = () => {
+        if (finished) return;
+        finished = true;
+        mediaCache.wakingVideoClips?.delete(clipId);
+        try {
+          if (!latestRenderStateRef.current.isPlaying) {
+            vid.pause();
+            vid.muted = wasMuted;
+            if (Number.isFinite(vid.duration) && vid.duration > 0) {
+              const safeT = Math.max(0, Math.min(targetTime, Math.max(0, vid.duration - 0.05)));
+              if (Math.abs(vid.currentTime - safeT) > 0.04) {
+                vid.currentTime = safeT;
+              }
+            }
+          } else {
+            vid.muted = wasMuted;
+          }
+        } catch {
+          // ignore
+        }
+        scheduleCanvasRedraw();
+      };
+
+      const rvfc = (
+        vid as HTMLVideoElement & {
+          requestVideoFrameCallback?: (cb: () => void) => number;
+        }
+      ).requestVideoFrameCallback;
+
+      void vid
+        .play()
+        .then(() => {
+          if (typeof rvfc === 'function') {
+            const safety = window.setTimeout(finishWake, 160);
+            rvfc.call(vid, () => {
+              window.clearTimeout(safety);
+              finishWake();
+            });
+          } else {
+            window.setTimeout(finishWake, 65);
+          }
+        })
+        .catch(() => {
+          mediaCache.wakingVideoClips?.delete(clipId);
+          vid.muted = wasMuted;
+          try {
+            if (Number.isFinite(vid.duration) && vid.duration > 0.1) {
+              const safeT = Math.max(0, Math.min(targetTime, Math.max(0, vid.duration - 0.05)));
+              const nudged =
+                safeT > 0.05 ? safeT - 0.02 : Math.min(vid.duration - 0.05, safeT + 0.02);
+              vid.currentTime = nudged;
+              window.setTimeout(() => {
+                try {
+                  if (!latestRenderStateRef.current.isPlaying) {
+                    vid.currentTime = safeT;
+                  }
+                } catch {
+                  // ignore
+                }
+                scheduleCanvasRedraw();
+              }, 45);
+            }
+          } catch {
+            // ignore
+          }
+        });
+    },
+    [mediaCache, scheduleCanvasRedraw]
+  );
+
   useEffect(() => {
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'hidden') return;
+      wokenVideosRef.current = new WeakSet();
+      const st = latestRenderStateRef.current;
+      if (!st.isPlaying) {
+        const tracksById = new Map(st.project.tracks.map((tr) => [tr.id, tr]));
+        for (const clip of st.project.clips) {
+          if (clip.kind !== 'video' || !clip.assetId) continue;
+          const tr = tracksById.get(clip.trackId);
+          if (tr?.hidden) continue;
+          const vid = st.mediaCache.clipVideos?.get(clip.id);
+          if (!vid) continue;
+          const isActive =
+            st.playheadTime >= clip.startTime && st.playheadTime < clip.startTime + clip.duration;
+          const targetT = isActive
+            ? clip.sourceOffset + (st.playheadTime - clip.startTime) * clip.speed
+            : clip.sourceOffset || 0;
+          wakeVideoElement(clip.id, vid, targetT);
+        }
+      }
+      scheduleCanvasRedraw();
+    };
+
+    const handleFontsLoaded = () => {
+      scheduleCanvasRedraw();
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.fonts?.addEventListener?.('loadingdone', handleFontsLoaded);
+
     return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.fonts?.removeEventListener?.('loadingdone', handleFontsLoaded);
       if (redrawRafRef.current !== null) {
         window.cancelAnimationFrame(redrawRafRef.current);
         redrawRafRef.current = null;
       }
+      mediaCache.wakingVideoClips?.clear();
       mediaCache.clipVideos?.forEach((v) => {
         try {
           v.pause();
+          v.parentNode?.removeChild(v);
         } catch {
           // ignore
         }
       });
     };
-  }, [mediaCache]);
+  }, [mediaCache, scheduleCanvasRedraw, wakeVideoElement]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -308,6 +436,7 @@ export const ProgramMonitor: React.FC<ProgramMonitorProps> = ({
 
     const tracksById = new Map(project.tracks.map((tr) => [tr.id, tr]));
     const activeVideoClipIds = new Set<string>();
+    const sink = videoSinkRef.current;
 
     for (const clip of project.clips) {
       if (clip.kind !== 'video' || !clip.assetId) continue;
@@ -317,9 +446,32 @@ export const ProgramMonitor: React.FC<ProgramMonitorProps> = ({
       const vid = ensureClipVideo(mediaCache, clip.id, asset);
       if (!vid) continue;
 
+      clipVideoMetaRef.current.set(vid, { clipId: clip.id });
+
+      if (sink && vid.parentNode !== sink) {
+        try {
+          sink.appendChild(vid);
+        } catch {
+          // ignore
+        }
+      }
+
       if (!attachedVideosRef.current.has(vid)) {
         attachedVideosRef.current.add(vid);
         const onVideoReadyOrSeeked = () => {
+          const meta = clipVideoMetaRef.current.get(vid);
+          if (meta && !wokenVideosRef.current.has(vid) && vid.readyState >= 2) {
+            const st = latestRenderStateRef.current;
+            const c = st.project.clips.find((cl) => cl.id === meta.clipId);
+            if (c) {
+              const isAct =
+                st.playheadTime >= c.startTime && st.playheadTime < c.startTime + c.duration;
+              const targetT = isAct
+                ? c.sourceOffset + (st.playheadTime - c.startTime) * c.speed
+                : c.sourceOffset || 0;
+              wakeVideoElement(meta.clipId, vid, targetT);
+            }
+          }
           scheduleCanvasRedraw();
         };
         vid.addEventListener('loadedmetadata', onVideoReadyOrSeeked);
@@ -350,6 +502,8 @@ export const ProgramMonitor: React.FC<ProgramMonitorProps> = ({
           : Math.max(0, targetTime);
 
         if (isPlaying) {
+          wokenVideosRef.current.add(vid);
+          mediaCache.wakingVideoClips?.delete(clip.id);
           if (vid.paused) {
             if (hasValidDur && Math.abs(vid.currentTime - clampedTarget) > 0.2) {
               vid.currentTime = clampedTarget;
@@ -364,23 +518,35 @@ export const ProgramMonitor: React.FC<ProgramMonitorProps> = ({
             vid.currentTime = clampedTarget;
           }
         } else {
-          if (!vid.paused) vid.pause();
+          if (!vid.paused && !mediaCache.wakingVideoClips?.has(clip.id)) {
+            vid.pause();
+          }
           if (hasValidDur && Math.abs(vid.currentTime - clampedTarget) > 0.04) {
             vid.currentTime = clampedTarget;
           }
+          if (!wokenVideosRef.current.has(vid) && vid.readyState >= 2) {
+            wakeVideoElement(clip.id, vid, clampedTarget);
+          }
         }
       } else {
-        if (!vid.paused) vid.pause();
+        if (!vid.paused && !mediaCache.wakingVideoClips?.has(clip.id)) {
+          vid.pause();
+        }
+        const cueTime = hasValidDur
+          ? Math.max(0, Math.min(clip.sourceOffset || 0, Math.max(0, vid.duration - 0.05)))
+          : Math.max(0, clip.sourceOffset || 0);
         // Pre-cue upcoming video PIPs near the playhead so entry has zero buffering gap
         if (
           hasValidDur &&
           playheadTime < clip.startTime &&
           clip.startTime - playheadTime <= 1.5
         ) {
-          const cueTime = Math.max(0, Math.min(clip.sourceOffset || 0, Math.max(0, vid.duration - 0.05)));
           if (Math.abs(vid.currentTime - cueTime) > 0.15) {
             vid.currentTime = cueTime;
           }
+        }
+        if (!wokenVideosRef.current.has(vid) && vid.readyState >= 2 && !isPlaying) {
+          wakeVideoElement(clip.id, vid, cueTime);
         }
       }
     }
@@ -392,6 +558,7 @@ export const ProgramMonitor: React.FC<ProgramMonitorProps> = ({
           try {
             vid.pause();
             vid.muted = true;
+            vid.parentNode?.removeChild(vid);
             vid.removeAttribute('src');
             vid.load();
           } catch {
@@ -399,6 +566,12 @@ export const ProgramMonitor: React.FC<ProgramMonitorProps> = ({
           }
           mediaCache.clipVideos.delete(cid);
           mediaCache.lastVideoFrames?.delete(cid);
+          mediaCache.wakingVideoClips?.delete(cid);
+          for (const [aid, sharedVid] of mediaCache.videos.entries()) {
+            if (sharedVid === vid) {
+              mediaCache.videos.delete(aid);
+            }
+          }
         }
       }
     }
@@ -427,6 +600,7 @@ export const ProgramMonitor: React.FC<ProgramMonitorProps> = ({
     dims.width,
     dims.height,
     scheduleCanvasRedraw,
+    wakeVideoElement,
   ]);
 
   useEffect(() => {
@@ -641,6 +815,12 @@ export const ProgramMonitor: React.FC<ProgramMonitorProps> = ({
           : 'bg-[#0B0D11] px-1.5 py-1.5 sm:px-2 sm:py-1.5 lg:px-3 lg:py-2'
       }`}
     >
+      {/* Hidden compositor-active DOM sink so browsers never evict decoded GPU surfaces of clip videos */}
+      <div
+        ref={videoSinkRef}
+        aria-hidden="true"
+        className="pointer-events-none fixed -left-[9999px] -top-[9999px] w-1 h-1 opacity-[0.001] overflow-hidden [&>video]:w-[2px] [&>video]:h-[2px] [&>video]:block"
+      />
       {/* Desktop Top Monitor Bar (hidden in fullscreen) */}
       <div className={`${isFullscreen ? 'hidden' : 'hidden lg:flex'} w-full items-center justify-between text-xs text-slate-400 px-1 pb-1.5 shrink-0 gap-2`}>
         <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
