@@ -143,7 +143,7 @@ function seekVideoExact(
       ? Math.max(0, Math.min(targetTime, Math.max(0, effectiveDuration - 0.02)))
       : Math.max(0, targetTime);
 
-  if (vid.readyState >= 2 && Math.abs(vid.currentTime - safeTarget) < 0.008) {
+  if (vid.readyState >= 2 && !vid.seeking && Math.abs(vid.currentTime - safeTarget) < 0.008) {
     return Promise.resolve();
   }
 
@@ -167,7 +167,7 @@ function seekVideoExact(
     };
 
     const onSeeked = () => {
-      if (vid.readyState >= 2) {
+      if (vid.readyState >= 2 && !vid.seeking) {
         finish();
       } else {
         vid.addEventListener('loadeddata', onReady);
@@ -199,7 +199,9 @@ function createPerClipVideoCache(
     const asset = assetsMap.get(clip.assetId);
     if (!asset || !asset.url) continue;
     const vid = document.createElement('video');
-    vid.crossOrigin = 'anonymous';
+    if (/^https?:/i.test(asset.url)) {
+      vid.crossOrigin = 'anonymous';
+    }
     vid.src = asset.url;
     vid.playsInline = true;
     vid.preload = 'auto';
@@ -231,6 +233,7 @@ function disposeMediaCache(cache: MediaElementCache): void {
   cache.videos.forEach(disposeVid);
   cache.clipVideos?.clear();
   cache.videos.clear();
+  cache.lastVideoFrames?.clear();
   cache.images.clear();
 }
 

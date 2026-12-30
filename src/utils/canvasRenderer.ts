@@ -23,7 +23,10 @@ export interface MediaElementCache {
   images: Map<string, HTMLImageElement>;
   videos: Map<string, HTMLVideoElement>;
   clipVideos?: Map<string, HTMLVideoElement>;
+  lastVideoFrames?: Map<string, HTMLCanvasElement>;
+  chromaStageCanvas?: HTMLCanvasElement;
   chromaBufferCanvas?: HTMLCanvasElement;
+  aiMaskStageCanvas?: HTMLCanvasElement;
   aiMaskSourceCanvas?: HTMLCanvasElement;
   aiMaskAlphaCanvas?: HTMLCanvasElement;
   fxCanvasA?: HTMLCanvasElement;
@@ -37,7 +40,13 @@ export function createMediaCache(): MediaElementCache {
   return {
     images: new Map(),
     videos: new Map(),
+    clipVideos: new Map(),
+    lastVideoFrames: new Map(),
   };
+}
+
+function shouldUseAnonymousCors(url: string): boolean {
+  return /^https?:/i.test(url);
 }
 
 export function getOrCreateImage(cache: MediaElementCache, asset: MediaAsset): HTMLImageElement | null {
@@ -45,7 +54,9 @@ export function getOrCreateImage(cache: MediaElementCache, asset: MediaAsset): H
   let img = cache.images.get(asset.id);
   if (!img) {
     img = new Image();
-    img.crossOrigin = 'anonymous';
+    if (shouldUseAnonymousCors(asset.url)) {
+      img.crossOrigin = 'anonymous';
+    }
     img.src = asset.url;
     cache.images.set(asset.id, img);
   }
@@ -57,12 +68,48 @@ export function getOrCreateVideo(cache: MediaElementCache, asset: MediaAsset): H
   let vid = cache.videos.get(asset.id);
   if (!vid) {
     vid = document.createElement('video');
-    vid.crossOrigin = 'anonymous';
+    if (shouldUseAnonymousCors(asset.url)) {
+      vid.crossOrigin = 'anonymous';
+    }
     vid.src = asset.url;
     vid.playsInline = true;
     vid.preload = 'auto';
     vid.muted = true;
     cache.videos.set(asset.id, vid);
+  }
+  return vid;
+}
+
+export function ensureClipVideo(
+  cache: MediaElementCache,
+  clipId: string,
+  asset: MediaAsset
+): HTMLVideoElement | null {
+  if (!asset.url) return null;
+  if (!cache.clipVideos) {
+    cache.clipVideos = new Map();
+  }
+  let vid = cache.clipVideos.get(clipId);
+  if (!vid) {
+    vid = document.createElement('video');
+    if (shouldUseAnonymousCors(asset.url)) {
+      vid.crossOrigin = 'anonymous';
+    }
+    vid.src = asset.url;
+    vid.playsInline = true;
+    vid.preload = 'auto';
+    vid.muted = true;
+    cache.clipVideos.set(clipId, vid);
+    if (!cache.videos.has(asset.id)) {
+      cache.videos.set(asset.id, vid);
+    }
+  } else if (vid.getAttribute('src') !== asset.url) {
+    if (shouldUseAnonymousCors(asset.url)) {
+      vid.crossOrigin = 'anonymous';
+    } else {
+      vid.removeAttribute('crossorigin');
+    }
+    vid.src = asset.url;
   }
   return vid;
 }
@@ -77,6 +124,39 @@ export function getVideoForClip(
     if (dedicated) return dedicated;
   }
   return getOrCreateVideo(cache, asset);
+}
+
+function captureVideoFrame(
+  cache: MediaElementCache,
+  clipId: string,
+  vid: HTMLVideoElement
+): HTMLCanvasElement | null {
+  const vw = vid.videoWidth;
+  const vh = vid.videoHeight;
+  if (!vw || !vh) return null;
+  if (!cache.lastVideoFrames) {
+    cache.lastVideoFrames = new Map();
+  }
+  const maxDim = 1280;
+  const scale = Math.min(1, maxDim / Math.max(vw, vh));
+  const dw = Math.max(2, Math.round(vw * scale));
+  const dh = Math.max(2, Math.round(vh * scale));
+
+  let frameCanvas = cache.lastVideoFrames.get(clipId);
+  if (!frameCanvas) {
+    frameCanvas = document.createElement('canvas');
+    cache.lastVideoFrames.set(clipId, frameCanvas);
+  }
+  if (frameCanvas.width !== dw || frameCanvas.height !== dh) {
+    frameCanvas.width = dw;
+    frameCanvas.height = dh;
+  }
+  // Keep this canvas GPU-backed (willReadFrequently = false) for fast video blits
+  const fctx = frameCanvas.getContext('2d');
+  if (!fctx) return null;
+  fctx.clearRect(0, 0, dw, dh);
+  fctx.drawImage(vid, 0, 0, dw, dh);
+  return frameCanvas;
 }
 
 function getOffscreen(cache: MediaElementCache, slot: 'fxCanvasA' | 'fxCanvasB' | 'transCanvas', w: number, h: number): HTMLCanvasElement {
@@ -591,6 +671,33 @@ function renderProceduralEffectOverlay(
   }
 }
 
+function stageMediaToGpuCanvas(
+  source: HTMLImageElement | HTMLVideoElement | HTMLCanvasElement,
+  w: number,
+  h: number,
+  cache: MediaElementCache,
+  slot: 'chromaStageCanvas' | 'aiMaskStageCanvas'
+): HTMLCanvasElement {
+  // Always stage hardware-decoded video / image elements through a GPU-backed 2D canvas
+  // before blitting to a { willReadFrequently: true } CPU canvas, preventing black-frame
+  // YUV->RGB readback failures on Chromium/Android/WebView.
+  if (!cache[slot]) {
+    cache[slot] = document.createElement('canvas');
+  }
+  const stage = cache[slot]!;
+  if (stage.width !== w || stage.height !== h) {
+    stage.width = w;
+    stage.height = h;
+  }
+  const sctx = stage.getContext('2d');
+  if (sctx) {
+    sctx.clearRect(0, 0, w, h);
+    sctx.drawImage(source, 0, 0, w, h);
+    return stage;
+  }
+  return source instanceof HTMLCanvasElement ? source : stage;
+}
+
 function applyChromaKey(
   source: HTMLImageElement | HTMLVideoElement | HTMLCanvasElement,
   srcW: number,
@@ -602,7 +709,14 @@ function applyChromaKey(
     cache.chromaBufferCanvas = document.createElement('canvas');
   }
   const buf = cache.chromaBufferCanvas;
-  const maxDim = 640;
+  if (srcW <= 0 || srcH <= 0) {
+    buf.width = 2;
+    buf.height = 2;
+    buf.getContext('2d')?.clearRect(0, 0, 2, 2);
+    return buf;
+  }
+
+  const maxDim = 960;
   const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
   const w = Math.max(2, Math.round(srcW * scale));
   const h = Math.max(2, Math.round(srcH * scale));
@@ -610,29 +724,43 @@ function applyChromaKey(
     buf.width = w;
     buf.height = h;
   }
-  const bctx = buf.getContext('2d', { willReadFrequently: true })!;
+
+  const staged =
+    source instanceof HTMLCanvasElement
+      ? source
+      : stageMediaToGpuCanvas(source, w, h, cache, 'chromaStageCanvas');
+
+  const bctx = buf.getContext('2d', { willReadFrequently: true });
+  if (!bctx) return staged;
+
   bctx.clearRect(0, 0, w, h);
-  bctx.drawImage(source, 0, 0, w, h);
+  bctx.drawImage(staged, 0, 0, w, h);
 
-  const imgData = bctx.getImageData(0, 0, w, h);
-  const data = imgData.data;
-  const [kr, kg, kb] = hexToRgb(chroma.color);
-  const threshold = (chroma.similarity / 100) * 260;
-  const smooth = Math.max(4, (chroma.smoothness / 100) * 120);
+  try {
+    const imgData = bctx.getImageData(0, 0, w, h);
+    const data = imgData.data;
+    const [kr, kg, kb] = hexToRgb(chroma.color);
+    const threshold = (chroma.similarity / 100) * 260;
+    const smooth = Math.max(4, (chroma.smoothness / 100) * 120);
 
-  for (let i = 0; i < data.length; i += 4) {
-    const r = data[i];
-    const g = data[i + 1];
-    const b = data[i + 2];
-    const dist = Math.sqrt((r - kr) * (r - kr) + (g - kg) * (g - kg) + (b - kb) * (b - kb));
-    if (dist < threshold) {
-      data[i + 3] = 0;
-    } else if (dist < threshold + smooth) {
-      const alphaFactor = (dist - threshold) / smooth;
-      data[i + 3] = Math.round(data[i + 3] * alphaFactor);
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] === 0) continue;
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const dist = Math.sqrt((r - kr) * (r - kr) + (g - kg) * (g - kg) + (b - kb) * (b - kb));
+      if (dist < threshold) {
+        data[i + 3] = 0;
+      } else if (dist < threshold + smooth) {
+        const alphaFactor = (dist - threshold) / smooth;
+        data[i + 3] = Math.round(data[i + 3] * alphaFactor);
+      }
     }
+    bctx.putImageData(imgData, 0, 0);
+  } catch {
+    // Tainted cross-origin media: fall back to the unkeyed staged frame rather than black/throwing
+    return staged;
   }
-  bctx.putImageData(imgData, 0, 0);
   return buf;
 }
 
@@ -650,13 +778,20 @@ function applyAIMask(
     cache.aiMaskAlphaCanvas = document.createElement('canvas');
   }
 
+  const outCanvas = cache.aiMaskSourceCanvas;
+  const maskCanvas = cache.aiMaskAlphaCanvas;
+  if (srcW <= 0 || srcH <= 0) {
+    outCanvas.width = 2;
+    outCanvas.height = 2;
+    outCanvas.getContext('2d')?.clearRect(0, 0, 2, 2);
+    return outCanvas;
+  }
+
   const maxDim = 720;
   const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
   const w = Math.max(2, Math.round(srcW * scale));
   const h = Math.max(2, Math.round(srcH * scale));
 
-  const outCanvas = cache.aiMaskSourceCanvas;
-  const maskCanvas = cache.aiMaskAlphaCanvas;
   if (outCanvas.width !== w || outCanvas.height !== h) {
     outCanvas.width = w;
     outCanvas.height = h;
@@ -697,35 +832,46 @@ function applyAIMask(
     mctx.restore();
   }
 
-  const octx = outCanvas.getContext('2d', { willReadFrequently: true })!;
+  const staged =
+    source instanceof HTMLCanvasElement
+      ? source
+      : stageMediaToGpuCanvas(source, w, h, cache, 'aiMaskStageCanvas');
+
+  const octx = outCanvas.getContext('2d', { willReadFrequently: true });
+  if (!octx) return staged;
+
   octx.clearRect(0, 0, w, h);
   octx.save();
-  octx.drawImage(source, 0, 0, w, h);
+  octx.drawImage(staged, 0, 0, w, h);
   octx.globalCompositeOperation = aiMask.invert ? 'destination-out' : 'destination-in';
   octx.drawImage(maskCanvas, 0, 0, w, h);
   octx.restore();
 
   if (aiMask.colorCleanup > 0 && aiMask.backgroundColors.length > 0) {
-    const imgData = octx.getImageData(0, 0, w, h);
-    const data = imgData.data;
-    const bgRgbs = aiMask.backgroundColors.map(hexToRgb);
-    const thresh = (aiMask.colorCleanup / 100) * 140;
+    try {
+      const imgData = octx.getImageData(0, 0, w, h);
+      const data = imgData.data;
+      const bgRgbs = aiMask.backgroundColors.map(hexToRgb);
+      const thresh = (aiMask.colorCleanup / 100) * 140;
 
-    for (let i = 0; i < data.length; i += 4) {
-      const a = data[i + 3];
-      if (a === 0 || a === 255) continue;
-      const r = data[i];
-      const g = data[i + 1];
-      const b = data[i + 2];
-      for (const [br, bg, bb] of bgRgbs) {
-        const dist = Math.sqrt((r - br) * (r - br) + (g - bg) * (g - bg) + (b - bb) * (b - bb));
-        if (dist < thresh) {
-          data[i + 3] = Math.round(a * (dist / thresh));
-          break;
+      for (let i = 0; i < data.length; i += 4) {
+        const a = data[i + 3];
+        if (a === 0 || a === 255) continue;
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+        for (const [br, bg, bb] of bgRgbs) {
+          const dist = Math.sqrt((r - br) * (r - br) + (g - bg) * (g - bg) + (b - bb) * (b - bb));
+          if (dist < thresh) {
+            data[i + 3] = Math.round(a * (dist / thresh));
+            break;
+          }
         }
       }
+      octx.putImageData(imgData, 0, 0);
+    } catch {
+      // Ignore CORS readback restrictions cleanly
     }
-    octx.putImageData(imgData, 0, 0);
   }
 
   return outCanvas;
@@ -1889,6 +2035,11 @@ export function measureClipLocalBounds(
       const targetScale = computeFittedScale(width, height, vid.videoWidth, vid.videoHeight, isMainTrack, mediaFitMode);
       return { w: vid.videoWidth * targetScale, h: vid.videoHeight * targetScale };
     }
+    const cachedFrame = cache.lastVideoFrames?.get(clip.id);
+    if (cachedFrame && cachedFrame.width > 0 && cachedFrame.height > 0) {
+      const targetScale = computeFittedScale(width, height, cachedFrame.width, cachedFrame.height, isMainTrack, mediaFitMode);
+      return { w: cachedFrame.width * targetScale, h: cachedFrame.height * targetScale };
+    }
   }
   return { w: Math.max(120, width * 0.28), h: Math.max(54, height * 0.16) };
 }
@@ -2277,27 +2428,49 @@ function drawVisualClip(
     }
   } else if (clip.kind === 'video' && asset) {
     const vid = getVideoForClip(cache, clip.id, asset);
-    if (vid && vid.readyState >= 2 && vid.videoWidth > 0) {
-      const targetScale = computeFittedScale(width, height, vid.videoWidth, vid.videoHeight, isMainTrack, mediaFitMode);
-      const dw = vid.videoWidth * targetScale;
-      const dh = vid.videoHeight * targetScale;
-      let drawable: HTMLVideoElement | HTMLCanvasElement = vid;
+    const hasLiveReady = Boolean(vid && vid.readyState >= 2 && vid.videoWidth > 0 && vid.videoHeight > 0);
+    const cachedFrame = cache.lastVideoFrames?.get(clip.id);
+
+    let sourceEl: HTMLVideoElement | HTMLCanvasElement | null = null;
+    let srcW = 0;
+    let srcH = 0;
+
+    if (vid && hasLiveReady && !vid.seeking) {
+      captureVideoFrame(cache, clip.id, vid);
+      sourceEl = vid;
+      srcW = vid.videoWidth;
+      srcH = vid.videoHeight;
+    } else if (cachedFrame && cachedFrame.width > 0 && cachedFrame.height > 0) {
+      sourceEl = cachedFrame;
+      srcW = cachedFrame.width;
+      srcH = cachedFrame.height;
+    } else if (vid && hasLiveReady) {
+      sourceEl = vid;
+      srcW = vid.videoWidth;
+      srcH = vid.videoHeight;
+    }
+
+    if (sourceEl && srcW > 0 && srcH > 0) {
+      const targetScale = computeFittedScale(width, height, srcW, srcH, isMainTrack, mediaFitMode);
+      const dw = srcW * targetScale;
+      const dh = srcH * targetScale;
+      let drawable: HTMLVideoElement | HTMLCanvasElement = sourceEl;
       if (clip.aiMask?.enabled && clip.aiMask.polygon.length >= 3) {
-        drawable = applyAIMask(drawable, vid.videoWidth, vid.videoHeight, clip.aiMask, cache);
+        drawable = applyAIMask(drawable, srcW, srcH, clip.aiMask, cache);
       }
       if (clip.chromaKey.enabled) {
         drawable = applyChromaKey(
           drawable,
-          drawable instanceof HTMLCanvasElement ? drawable.width : vid.videoWidth,
-          drawable instanceof HTMLCanvasElement ? drawable.height : vid.videoHeight,
+          drawable instanceof HTMLCanvasElement ? drawable.width : srcW,
+          drawable instanceof HTMLCanvasElement ? drawable.height : srcH,
           clip.chromaKey,
           cache
         );
       }
       drawWithPerspective(ctx, drawable, dw, dh, perspX, perspY);
-    } else {
+    } else if (isMainTrack) {
       ctx.fillStyle = '#181c24';
-      ctx.fillRect(-width / 4, -height / 4, width / 2, height / 2);
+      ctx.fillRect(-width / 2, -height / 2, width, height);
     }
   } else if (clip.kind === 'sticker' && clip.sticker) {
     drawSticker(ctx, clip, width, height);
