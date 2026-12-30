@@ -46,8 +46,16 @@ interface TimelineProps {
   snapEnabled: boolean;
   sidebarCollapsed?: boolean;
   onToggleSidebar?: () => void;
-  onDirectImportFiles?: (files: FileList | File[], target: 'auto' | 'video' | 'overlay' | 'audio') => void;
+  onDirectImportFiles?: (
+    files: FileList | File[],
+    target: 'auto' | 'video' | 'overlay' | 'audio',
+    explicitTrackId?: string,
+    explicitTime?: number
+  ) => void;
   onReplaceSelectedFromFiles?: (clipId: string, files: FileList | File[]) => void;
+  isImportingMedia?: boolean;
+  importStatus?: { type: 'info' | 'error'; text: string } | null;
+  onDismissImportStatus?: () => void;
   onQuickAddText?: () => void;
   onQuickAddEffect?: () => void;
   onChangeZoom: (pxPerSec: number) => void;
@@ -109,6 +117,9 @@ export const Timeline: React.FC<TimelineProps> = ({
   onToggleSidebar,
   onDirectImportFiles,
   onReplaceSelectedFromFiles,
+  isImportingMedia = false,
+  importStatus = null,
+  onDismissImportStatus,
   onQuickAddText,
   onQuickAddEffect,
   onChangeZoom,
@@ -137,11 +148,14 @@ export const Timeline: React.FC<TimelineProps> = ({
   const mobileToolbarRef = useRef<HTMLDivElement>(null);
   const directImportRef = useRef<HTMLInputElement>(null);
   const directTargetRef = useRef<'auto' | 'video' | 'overlay' | 'audio'>('auto');
+  const directTrackIdRef = useRef<string | undefined>(undefined);
   const replaceImportRef = useRef<HTMLInputElement>(null);
   const replaceClipIdRef = useRef<string | null>(null);
   const programmaticScrollRef = useRef(false);
   const userScrollLockRef = useRef(0);
   const [laneViewportW, setLaneViewportW] = useState(400);
+  const [scrollBucket, setScrollBucket] = useState(0);
+  const [dragOverTrackId, setDragOverTrackId] = useState<string | null>(null);
   const [toolbarScrollState, setToolbarScrollState] = useState({ left: false, right: false });
   const [snapGuideTime, setSnapGuideTime] = useState<number | null>(null);
   const [activeTrim, setActiveTrim] = useState<{
@@ -349,8 +363,9 @@ export const Timeline: React.FC<TimelineProps> = ({
         selectedClip.kind === 'audio')
   );
 
-  const openDirectImport = (target: 'auto' | 'video' | 'overlay' | 'audio') => {
+  const openDirectImport = (target: 'auto' | 'video' | 'overlay' | 'audio', explicitTrackId?: string) => {
     directTargetRef.current = target;
+    directTrackIdRef.current = explicitTrackId;
     if (directImportRef.current) {
       const acceptVal =
         target === 'audio'
@@ -416,6 +431,8 @@ export const Timeline: React.FC<TimelineProps> = ({
     if (Math.abs(el.scrollLeft - targetLeft) > 0.75) {
       programmaticScrollRef.current = true;
       el.scrollLeft = targetLeft;
+      const nextBucket = Math.floor(targetLeft / 240);
+      setScrollBucket((prev) => (prev === nextBucket ? prev : nextBucket));
       window.requestAnimationFrame(() => {
         programmaticScrollRef.current = false;
       });
@@ -425,6 +442,8 @@ export const Timeline: React.FC<TimelineProps> = ({
   const handleLaneScroll = () => {
     const el = scrollContainerRef.current;
     if (!el) return;
+    const nextBucket = Math.floor(el.scrollLeft / 240);
+    setScrollBucket((prev) => (prev === nextBucket ? prev : nextBucket));
     if (programmaticScrollRef.current) {
       programmaticScrollRef.current = false;
       return;
@@ -436,7 +455,10 @@ export const Timeline: React.FC<TimelineProps> = ({
     }
   };
 
-  const majorStep = zoomPxPerSec >= 90 ? 1 : zoomPxPerSec >= 45 ? 2 : 5;
+  let majorStep = zoomPxPerSec >= 90 ? 1 : zoomPxPerSec >= 45 ? 2 : 5;
+  while (timelineSpan / majorStep > 240) {
+    majorStep *= 2;
+  }
   const ticks: number[] = [];
   for (let t = 0; t <= timelineSpan; t += majorStep) {
     ticks.push(t);
@@ -689,7 +711,7 @@ export const Timeline: React.FC<TimelineProps> = ({
           const picked = e.target.files ? Array.from(e.target.files) : [];
           e.target.value = '';
           if (picked.length > 0 && onDirectImportFiles) {
-            onDirectImportFiles(picked, directTargetRef.current);
+            onDirectImportFiles(picked, directTargetRef.current, directTrackIdRef.current);
           }
         }}
       />
@@ -1330,7 +1352,15 @@ export const Timeline: React.FC<TimelineProps> = ({
                       : track.type === 'effect'
                         ? onQuickAddEffect
                         : onDirectImportFiles
-                          ? () => openDirectImport(track.type === 'overlay' ? 'overlay' : track.type === 'audio' ? 'audio' : 'video')
+                          ? () =>
+                              openDirectImport(
+                                track.type === 'overlay'
+                                  ? 'overlay'
+                                  : track.type === 'audio'
+                                    ? 'audio'
+                                    : 'video',
+                                track.id
+                              )
                           : undefined
                   }
                 />
@@ -1340,7 +1370,63 @@ export const Timeline: React.FC<TimelineProps> = ({
         )}
 
         {/* Scrollable KineMaster Viewport + Fixed Center Red Playhead */}
-        <div className="flex-1 relative min-w-0 overflow-hidden bg-[#0B0D11]">
+        <div
+          className="flex-1 relative min-w-0 overflow-hidden bg-[#0B0D11]"
+          onDragOver={(e) => {
+            if (onDirectImportFiles) {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'copy';
+            }
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setDragOverTrackId(null);
+            }
+          }}
+          onDrop={(e) => {
+            setDragOverTrackId(null);
+            if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+              e.preventDefault();
+              onDirectImportFiles?.(Array.from(e.dataTransfer.files), 'auto');
+            }
+          }}
+        >
+          {(isImportingMedia || importStatus) && (
+            <div className="pointer-events-auto absolute top-8 left-1/2 -translate-x-1/2 z-40 max-w-[90%] flex items-center gap-2 px-3 py-1.5 rounded-md border shadow-lg text-[11px] font-medium backdrop-blur-sm bg-[#11141B]/95 border-white/15 text-slate-100">
+              {isImportingMedia ? (
+                <>
+                  <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0" />
+                  <span className="truncate">Importing video/media into timeline...</span>
+                </>
+              ) : importStatus ? (
+                <>
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      importStatus.type === 'error' ? 'bg-rose-400' : 'bg-emerald-400'
+                    }`}
+                  />
+                  <span
+                    className={`truncate ${
+                      importStatus.type === 'error' ? 'text-rose-200' : 'text-slate-100'
+                    }`}
+                  >
+                    {importStatus.text}
+                  </span>
+                  {onDismissImportStatus && (
+                    <button
+                      type="button"
+                      onClick={onDismissImportStatus}
+                      aria-label="Dismiss status"
+                      className="ml-1 text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      ×
+                    </button>
+                  )}
+                </>
+              ) : null}
+            </div>
+          )}
+
           <div
             ref={scrollContainerRef}
             onScroll={handleLaneScroll}
@@ -1401,12 +1487,24 @@ export const Timeline: React.FC<TimelineProps> = ({
                   return (
                     <div
                       key={track.id}
-                      onDragOver={(e) => e.preventDefault()}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'copy';
+                        if (dragOverTrackId !== track.id) setDragOverTrackId(track.id);
+                      }}
+                      onDragLeave={(e) => {
+                        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                          setDragOverTrackId((prev) => (prev === track.id ? null : prev));
+                        }
+                      }}
                       onDrop={(e) => {
                         e.preventDefault();
+                        e.stopPropagation();
+                        setDragOverTrackId(null);
+                        const dropTime = timeFromClientX(e.clientX);
                         const assetId = e.dataTransfer.getData('application/nova-asset-id');
                         if (assetId) {
-                          onDropAssetOnTrack(assetId, track.id, timeFromClientX(e.clientX));
+                          onDropAssetOnTrack(assetId, track.id, dropTime);
                           return;
                         }
                         if (e.dataTransfer.files && e.dataTransfer.files.length > 0 && onDirectImportFiles) {
@@ -1415,13 +1513,24 @@ export const Timeline: React.FC<TimelineProps> = ({
                               ? 'overlay'
                               : track.type === 'audio'
                                 ? 'audio'
-                                : 'video';
-                          onDirectImportFiles(Array.from(e.dataTransfer.files), target);
+                                : track.type === 'video'
+                                  ? 'video'
+                                  : 'auto';
+                          const explicitTrId =
+                            track.type === 'video' || track.type === 'overlay' || track.type === 'audio'
+                              ? track.id
+                              : undefined;
+                          onDirectImportFiles(
+                            Array.from(e.dataTransfer.files),
+                            target,
+                            explicitTrId,
+                            dropTime
+                          );
                         }
                       }}
-                      className={`${isMainVideo ? 'h-14 lg:h-16' : 'h-11 lg:h-12'} relative ${
+                      className={`${isMainVideo ? 'h-14 lg:h-16' : 'h-11 lg:h-12'} relative transition-colors ${
                         track.locked ? 'opacity-70' : ''
-                      }`}
+                      } ${dragOverTrackId === track.id ? 'bg-amber-500/12 ring-1 ring-inset ring-amber-400/70' : ''}`}
                     >
                       {laneClips.map((clip) => {
                         const asset = clip.assetId ? assetsMap.get(clip.assetId) : undefined;
@@ -1436,6 +1545,22 @@ export const Timeline: React.FC<TimelineProps> = ({
                         // Small 1px cut gap on each side so adjacent clip boundaries never blend together
                         const displayLeftPx = leftPx + 1;
                         const displayWidthPx = Math.max(10, rawWidthPx - 2);
+                        const tileWidth = 64;
+                        const totalTiles = Math.max(1, Math.ceil(displayWidthPx / tileWidth));
+                        const winStartPx = Math.max(0, scrollBucket * 240 - 240);
+                        const winEndPx = scrollBucket * 240 + laneViewportW + 480;
+                        const firstTile = Math.max(
+                          0,
+                          Math.floor((winStartPx - displayLeftPx) / tileWidth)
+                        );
+                        const lastTile = Math.min(
+                          totalTiles - 1,
+                          Math.ceil((winEndPx - displayLeftPx) / tileWidth)
+                        );
+                        const visibleTileIndices: number[] = [];
+                        for (let i = firstTile; i <= lastTile; i++) {
+                          visibleTileIndices.push(i);
+                        }
 
                         return (
                           <div
@@ -1463,10 +1588,10 @@ export const Timeline: React.FC<TimelineProps> = ({
 
                           {/* Inner Clipped Visual Wrapper */}
                           <div className="absolute inset-0 rounded-[4px] overflow-hidden">
-                            {/* Background Visual Strip (Thumbnails or Audio Waveform) */}
+                            {/* Background Visual Strip (Windowed Thumbnails for smooth long-video performance) */}
                             {asset?.thumbnailUrl && (clip.kind === 'image' || clip.kind === 'video') && (
-                              <div className="absolute inset-0 flex opacity-50 pointer-events-none">
-                                {Array.from({ length: Math.max(1, Math.ceil(displayWidthPx / 64)) }).map((_, idx) => (
+                              <div className="absolute inset-0 opacity-50 pointer-events-none">
+                                {visibleTileIndices.map((idx) => (
                                   <img
                                     key={idx}
                                     src={
@@ -1475,8 +1600,10 @@ export const Timeline: React.FC<TimelineProps> = ({
                                         : asset.thumbnailUrl
                                     }
                                     alt=""
+                                    draggable={false}
                                     referrerPolicy="no-referrer"
-                                    className="h-full w-16 object-cover shrink-0"
+                                    style={{ left: `${idx * tileWidth}px` }}
+                                    className="absolute top-0 bottom-0 h-full w-16 object-cover"
                                   />
                                 ))}
                               </div>

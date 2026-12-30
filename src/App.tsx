@@ -131,6 +131,7 @@ export default function App() {
   const [thumbnailSaved, setThumbnailSaved] = useState(false);
 
   const [aiBusyTask, setAiBusyTask] = useState<string | null>(null);
+  const [isImportingMedia, setIsImportingMedia] = useState(false);
   const [aiStatusMessage, setAiStatusMessage] = useState<{
     type: 'info' | 'error';
     text: string;
@@ -141,8 +142,18 @@ export default function App() {
   const lastSavedStampRef = useRef<number>(0);
   const projectRef = useRef<ProjectState>(project);
   projectRef.current = project;
+  const playheadTimeRef = useRef<number>(playheadTime);
+  playheadTimeRef.current = playheadTime;
   const quickImportRef = useRef<HTMLInputElement>(null);
   const quickImportTargetRef = useRef<'auto' | 'video' | 'overlay' | 'audio'>('auto');
+
+  useEffect(() => {
+    if (!aiStatusMessage || aiStatusMessage.type !== 'info') return;
+    const timer = window.setTimeout(() => {
+      setAiStatusMessage((prev) => (prev === aiStatusMessage ? null : prev));
+    }, 4500);
+    return () => window.clearTimeout(timer);
+  }, [aiStatusMessage]);
 
   useEffect(() => {
     applyThemeToDocument(theme);
@@ -216,9 +227,13 @@ export default function App() {
         if (blobs.length > 0) {
           const restored: MediaAsset[] = [];
           for (const item of blobs) {
-            const file = new File([item.blob], item.name, { type: item.type });
-            const loaded = await loadLocalMediaFile(file, item.id);
-            restored.push(loaded.asset);
+            try {
+              const file = new File([item.blob], item.name, { type: item.type });
+              const loaded = await loadLocalMediaFile(file, item.id);
+              restored.push(loaded.asset);
+            } catch {
+              // Skip unreadable/corrupt blob without aborting remaining hydration
+            }
           }
           if (active && restored.length > 0) {
             setAssets((prev) => {
@@ -445,26 +460,33 @@ export default function App() {
   // Import local files
   const handleImportFiles = useCallback(async (files: FileList | File[]) => {
     const fileList = Array.from(files);
-    const imported: MediaAsset[] = [];
-    for (const file of fileList) {
-      try {
-        const { asset, blob } = await loadLocalMediaFile(file);
-        imported.push(asset);
-        void saveMediaBlobToDB({
-          id: asset.id,
-          name: file.name,
-          type: file.type,
-          blob,
-        }).catch(() => {});
-      } catch (err) {
-        setAiStatusMessage({
-          type: 'error',
-          text: err instanceof Error ? err.message : `Could not import ${file.name}.`,
-        });
+    if (fileList.length === 0) return;
+    setIsImportingMedia(true);
+    setAiStatusMessage((prev) => (prev?.type === 'error' ? null : prev));
+    try {
+      const imported: MediaAsset[] = [];
+      for (const file of fileList) {
+        try {
+          const { asset, blob } = await loadLocalMediaFile(file);
+          imported.push(asset);
+          void saveMediaBlobToDB({
+            id: asset.id,
+            name: file.name,
+            type: file.type,
+            blob,
+          }).catch(() => {});
+        } catch (err) {
+          setAiStatusMessage({
+            type: 'error',
+            text: err instanceof Error ? err.message : `Could not import ${file.name}.`,
+          });
+        }
       }
-    }
-    if (imported.length > 0) {
-      setAssets((prev) => [...imported, ...prev]);
+      if (imported.length > 0) {
+        setAssets((prev) => [...imported, ...prev]);
+      }
+    } finally {
+      setIsImportingMedia(false);
     }
   }, []);
 
@@ -602,60 +624,102 @@ export default function App() {
     ) => {
       const resolvedType: TrackType =
         targetTrackType || (asset.kind === 'audio' ? 'audio' : 'video');
-      const track = explicitTrackId
-        ? project.tracks.find((t) => t.id === explicitTrackId)
-        : project.tracks.find((t) => t.type === resolvedType);
+      const curPlayhead = playheadTimeRef.current;
+      const newClipId = uid('clip');
+      let placedWindow: { startTime: number; duration: number } | null = null;
 
-      if (!track) return;
+      commitProjectChange((prev) => {
+        let nextTracks = prev.tracks;
+        let track = explicitTrackId
+          ? prev.tracks.find((t) => t.id === explicitTrackId)
+          : prev.tracks.find((t) => t.type === resolvedType);
 
-      let insertTime = explicitTime !== undefined ? Math.max(0, explicitTime) : playheadTime;
-      if (explicitTime === undefined && resolvedType === 'video') {
-        // Append cleanly after last main track clip
-        const mainClips = project.clips.filter((c) => c.trackId === track.id);
-        insertTime = mainClips.reduce((acc, c) => Math.max(acc, c.startTime + c.duration), 0);
+        if (!track) {
+          const fallbackId = uid('track');
+          track = {
+            id: fallbackId,
+            name:
+              resolvedType === 'audio'
+                ? 'A1 · Audio'
+                : resolvedType === 'overlay'
+                  ? 'V2 · Overlay (PiP)'
+                  : 'V1 · Main',
+            type: resolvedType,
+            muted: false,
+            hidden: false,
+            locked: false,
+          };
+          nextTracks =
+            resolvedType === 'video' ? [track, ...prev.tracks] : [...prev.tracks, track];
+        }
+
+        let insertTime = explicitTime !== undefined ? Math.max(0, explicitTime) : curPlayhead;
+        if (explicitTime === undefined && resolvedType === 'video') {
+          const mainClips = prev.clips.filter((c) => c.trackId === track.id);
+          insertTime = mainClips.reduce((acc, c) => Math.max(acc, c.startTime + c.duration), 0);
+        }
+
+        const newClip: TimelineClip = {
+          id: newClipId,
+          trackId: track.id,
+          assetId: asset.id,
+          kind: asset.kind,
+          name: asset.name,
+          startTime: Number(insertTime.toFixed(2)),
+          duration: Math.max(MIN_CLIP_DUR, Number(asset.duration.toFixed(2))),
+          sourceOffset: 0,
+          sourceDuration: asset.duration,
+          speed: 1,
+          volume: 100,
+          fadeIn: asset.kind === 'audio' ? 0.4 : 0,
+          fadeOut: asset.kind === 'audio' ? 0.6 : 0,
+          muted: false,
+          transform:
+            resolvedType === 'overlay'
+              ? { ...createDefaultTransform(), scale: 0.72, x: 0.35, y: 0.25 }
+              : createDefaultTransform(),
+          color: createDefaultColor(),
+          chromaKey: createDefaultChromaKey(),
+          inAnimation: resolvedType === 'overlay' ? 'fade' : 'none',
+          outAnimation: resolvedType === 'overlay' ? 'fade' : 'none',
+          inAnimDuration: 0.35,
+          outAnimDuration: 0.35,
+          transitionIn: { type: 'none', duration: 0.6 },
+        };
+
+        const updatedState =
+          resolvedType === 'video'
+            ? applyMagneticInsertOnVideoTrack(
+                { ...prev, tracks: nextTracks },
+                newClip,
+                explicitTime
+              )
+            : {
+                ...prev,
+                tracks: nextTracks,
+                clips: [...prev.clips, newClip],
+              };
+
+        const placed = updatedState.clips.find((c) => c.id === newClipId);
+        if (placed) {
+          placedWindow = { startTime: placed.startTime, duration: placed.duration };
+        }
+        return updatedState;
+      });
+
+      setSelectedClipId(newClipId);
+      if (placedWindow) {
+        const w = placedWindow as { startTime: number; duration: number };
+        if (
+          resolvedType === 'video' ||
+          curPlayhead < w.startTime - 0.02 ||
+          curPlayhead >= w.startTime + w.duration
+        ) {
+          setPlayheadTime(w.startTime);
+        }
       }
-
-      const newClip: TimelineClip = {
-        id: uid('clip'),
-        trackId: track.id,
-        assetId: asset.id,
-        kind: asset.kind,
-        name: asset.name,
-        startTime: Number(insertTime.toFixed(2)),
-        duration: Math.max(MIN_CLIP_DUR, Number(asset.duration.toFixed(2))),
-        sourceOffset: 0,
-        sourceDuration: asset.duration,
-        speed: 1,
-        volume: 100,
-        fadeIn: asset.kind === 'audio' ? 0.4 : 0,
-        fadeOut: asset.kind === 'audio' ? 0.6 : 0,
-        muted: false,
-        transform:
-          resolvedType === 'overlay'
-            ? { ...createDefaultTransform(), scale: 0.72, x: 0.35, y: 0.25 }
-            : createDefaultTransform(),
-        color: createDefaultColor(),
-        chromaKey: createDefaultChromaKey(),
-        inAnimation: resolvedType === 'overlay' ? 'fade' : 'none',
-        outAnimation: resolvedType === 'overlay' ? 'fade' : 'none',
-        inAnimDuration: 0.35,
-        outAnimDuration: 0.35,
-        transitionIn: { type: 'none', duration: 0.6 },
-      };
-
-      if (resolvedType === 'video') {
-        commitProjectChange((prev) =>
-          applyMagneticInsertOnVideoTrack(prev, newClip, explicitTime)
-        );
-      } else {
-        commitProjectChange((prev) => ({
-          ...prev,
-          clips: [...prev.clips, newClip],
-        }));
-      }
-      setSelectedClipId(newClip.id);
     },
-    [project.tracks, project.clips, playheadTime, commitProjectChange]
+    [commitProjectChange]
   );
 
   const handleAddTextClip = useCallback(
@@ -851,117 +915,293 @@ export default function App() {
 
   // Direct Multi-Media Import Straight to Timeline (skips manual library drag step)
   const handleDirectImportToTimeline = useCallback(
-    async (files: FileList | File[], target: 'auto' | 'video' | 'overlay' | 'audio' = 'auto') => {
+    async (
+      files: FileList | File[],
+      target: 'auto' | 'video' | 'overlay' | 'audio' = 'auto',
+      explicitTrackId?: string,
+      explicitTime?: number
+    ) => {
       const fileList = Array.from(files);
       if (fileList.length === 0) return;
 
-      const importedAssets: MediaAsset[] = [];
-      for (const file of fileList) {
-        try {
-          const { asset, blob } = await loadLocalMediaFile(file);
-          importedAssets.push(asset);
-          void saveMediaBlobToDB({
-            id: asset.id,
-            name: file.name,
-            type: file.type,
-            blob,
-          }).catch(() => {});
-        } catch (err) {
-          setAiStatusMessage({
-            type: 'error',
-            text: err instanceof Error ? err.message : `Could not read ${file.name}.`,
-          });
-        }
-      }
-      if (importedAssets.length === 0) return;
+      setIsImportingMedia(true);
+      setAiStatusMessage((prev) => (prev?.type === 'error' ? null : prev));
 
-      setAssets((prev) => [...importedAssets, ...prev]);
+      try {
+        const importedAssets: MediaAsset[] = [];
+        const errors: string[] = [];
 
-      const createdIds: string[] = [];
-      commitProjectChange((prev) => {
-        const mainTrack = prev.tracks.find((t) => t.type === 'video');
-        const overlayTrack = prev.tracks.find((t) => t.type === 'overlay');
-        const audioTrack = prev.tracks.find((t) => t.type === 'audio');
+        // Probe in small batches of 2 so multi-video imports stay responsive without spiking mobile memory
+        const CONCURRENCY = 2;
+        for (let i = 0; i < fileList.length; i += CONCURRENCY) {
+          const batch = fileList.slice(i, i + CONCURRENCY);
+          const settled = await Promise.allSettled(
+            batch.map(async (file) => {
+              const { asset, blob } = await loadLocalMediaFile(file);
+              void saveMediaBlobToDB({
+                id: asset.id,
+                name: file.name,
+                type: file.type,
+                blob,
+              }).catch(() => {});
 
-        let mainCursor = mainTrack
-          ? prev.clips
-              .filter((c) => c.trackId === mainTrack.id)
-              .reduce((acc, c) => Math.max(acc, c.startTime + c.duration), 0)
-          : playheadTime;
-        let overlayCursor = playheadTime;
-        let audioCursor = playheadTime;
+              // If user explicitly targeted the Audio lane with a video file, extract its audio track cleanly
+              if (target === 'audio' && asset.kind === 'video') {
+                try {
+                  const decoded = await audioEngine.decodeUrl(asset.id, asset.url);
+                  const audioAsset: MediaAsset = {
+                    id: uid('asset'),
+                    name: `${asset.name} (Audio)`,
+                    kind: 'audio',
+                    url: asset.url,
+                    duration: decoded.duration,
+                    waveform: decoded.waveform,
+                    genre: 'SFX',
+                    mood: 'Crisp',
+                    category: 'music',
+                    mimeType: asset.mimeType,
+                  };
+                  return audioAsset;
+                } catch {
+                  throw new Error(`Video "${asset.name}" has no audio track to add to Audio.`);
+                }
+              }
 
-        const newClips: TimelineClip[] = [];
-        for (const asset of importedAssets) {
-          const resolvedType: TrackType =
-            target === 'auto'
-              ? asset.kind === 'audio'
-                ? 'audio'
-                : 'video'
-              : target === 'audio' || asset.kind === 'audio'
-                ? 'audio'
-                : target;
+              if (target === 'audio' && asset.kind !== 'audio') {
+                throw new Error(`"${file.name}" is an image and cannot be added to an audio track.`);
+              }
 
-          const destTrack =
-            resolvedType === 'audio'
-              ? audioTrack
-              : resolvedType === 'overlay'
-                ? overlayTrack || mainTrack
-                : mainTrack || overlayTrack;
-          if (!destTrack) continue;
+              return asset;
+            })
+          );
 
-          const startAt =
-            destTrack.type === 'video'
-              ? mainCursor
-              : destTrack.type === 'overlay'
-                ? overlayCursor
-                : audioCursor;
-
-          const dur = Math.max(MIN_CLIP_DUR, Number(asset.duration.toFixed(2)));
-          const id = uid('clip');
-          createdIds.push(id);
-          newClips.push({
-            id,
-            trackId: destTrack.id,
-            assetId: asset.id,
-            kind: asset.kind,
-            name: asset.name,
-            startTime: Number(startAt.toFixed(2)),
-            duration: dur,
-            sourceOffset: 0,
-            sourceDuration: asset.duration,
-            speed: 1,
-            volume: 100,
-            fadeIn: asset.kind === 'audio' ? 0.2 : 0,
-            fadeOut: asset.kind === 'audio' ? 0.35 : 0,
-            muted: false,
-            transform:
-              destTrack.type === 'overlay'
-                ? { ...createDefaultTransform(), scale: 0.72, x: 0.25, y: 0.2 }
-                : createDefaultTransform(),
-            color: createDefaultColor(),
-            chromaKey: createDefaultChromaKey(),
-            inAnimation: destTrack.type === 'overlay' ? 'fade' : 'none',
-            outAnimation: destTrack.type === 'overlay' ? 'fade' : 'none',
-            inAnimDuration: 0.35,
-            outAnimDuration: 0.35,
-            transitionIn: { type: 'none', duration: 0.6 },
-          });
-
-          if (destTrack.type === 'video') mainCursor += dur;
-          else if (destTrack.type === 'overlay') overlayCursor += dur;
-          else audioCursor += dur;
+          for (let j = 0; j < settled.length; j++) {
+            const res = settled[j];
+            if (res.status === 'fulfilled') {
+              importedAssets.push(res.value);
+            } else {
+              const err = res.reason;
+              errors.push(
+                err instanceof Error ? err.message : `Could not read "${batch[j].name}".`
+              );
+            }
+          }
         }
 
-        if (newClips.length === 0) return prev;
-        return packMainTrack({ ...prev, clips: [...prev.clips, ...newClips] });
-      });
+        if (importedAssets.length === 0) {
+          if (errors.length > 0) {
+            setAiStatusMessage({ type: 'error', text: errors[0] });
+          }
+          return;
+        }
 
-      if (createdIds.length > 0) {
-        setSelectedClipId(createdIds[createdIds.length - 1]);
+        setAssets((prev) => [...importedAssets, ...prev]);
+
+        const curPlayhead = playheadTimeRef.current;
+        const createdIds: string[] = [];
+        let firstPlacedWindow: { startTime: number; duration: number; isMainVideo: boolean } | null =
+          null;
+
+        commitProjectChange((prev) => {
+          let nextTracks = [...prev.tracks];
+          let mainTrack = nextTracks.find((t) => t.type === 'video');
+          let overlayTrack = nextTracks.find((t) => t.type === 'overlay');
+          let audioTrack = nextTracks.find((t) => t.type === 'audio');
+          const explicitTrack = explicitTrackId
+            ? nextTracks.find((t) => t.id === explicitTrackId)
+            : undefined;
+
+          if (explicitTrack?.type === 'video') mainTrack = explicitTrack;
+          if (explicitTrack?.type === 'overlay') overlayTrack = explicitTrack;
+          if (explicitTrack?.type === 'audio') audioTrack = explicitTrack;
+
+          const ensureTrack = (type: 'video' | 'overlay' | 'audio') => {
+            if (type === 'video') {
+              if (!mainTrack) {
+                mainTrack = {
+                  id: uid('track'),
+                  name: 'V1 · Main',
+                  type: 'video',
+                  muted: false,
+                  hidden: false,
+                  locked: false,
+                };
+                nextTracks = [mainTrack, ...nextTracks];
+              }
+              return mainTrack;
+            }
+            if (type === 'overlay') {
+              if (!overlayTrack) {
+                overlayTrack = {
+                  id: uid('track'),
+                  name: 'V2 · Overlay (PiP)',
+                  type: 'overlay',
+                  muted: false,
+                  hidden: false,
+                  locked: false,
+                };
+                nextTracks = [...nextTracks, overlayTrack];
+              }
+              return overlayTrack;
+            }
+            if (!audioTrack) {
+              audioTrack = {
+                id: uid('track'),
+                name: 'A1 · Audio',
+                type: 'audio',
+                muted: false,
+                hidden: false,
+                locked: false,
+              };
+              nextTracks = [...nextTracks, audioTrack];
+            }
+            return audioTrack;
+          };
+
+          let workingState: ProjectState = { ...prev, tracks: nextTracks };
+          let overlayCursor =
+            explicitTime !== undefined ? Math.max(0, explicitTime) : curPlayhead;
+          let audioCursor =
+            explicitTime !== undefined ? Math.max(0, explicitTime) : curPlayhead;
+          let videoDropCursor = explicitTime !== undefined ? Math.max(0, explicitTime) : undefined;
+
+          for (const asset of importedAssets) {
+            const resolvedType: 'video' | 'overlay' | 'audio' =
+              asset.kind === 'audio'
+                ? 'audio'
+                : target === 'overlay' || explicitTrack?.type === 'overlay'
+                  ? 'overlay'
+                  : 'video';
+
+            const destTrack = ensureTrack(resolvedType);
+            workingState = { ...workingState, tracks: nextTracks };
+
+            const dur = Math.max(MIN_CLIP_DUR, Number(asset.duration.toFixed(2)));
+            const id = uid('clip');
+            createdIds.push(id);
+
+            if (destTrack.type === 'video') {
+              const newClip: TimelineClip = {
+                id,
+                trackId: destTrack.id,
+                assetId: asset.id,
+                kind: asset.kind,
+                name: asset.name,
+                startTime: 0,
+                duration: dur,
+                sourceOffset: 0,
+                sourceDuration: asset.duration,
+                speed: 1,
+                volume: 100,
+                fadeIn: 0,
+                fadeOut: 0,
+                muted: false,
+                transform: createDefaultTransform(),
+                color: createDefaultColor(),
+                chromaKey: createDefaultChromaKey(),
+                inAnimation: 'none',
+                outAnimation: 'none',
+                inAnimDuration: 0.35,
+                outAnimDuration: 0.35,
+                transitionIn: { type: 'none', duration: 0.6 },
+              };
+              workingState = applyMagneticInsertOnVideoTrack(
+                workingState,
+                newClip,
+                videoDropCursor
+              );
+              const inserted = workingState.clips.find((c) => c.id === id);
+              if (inserted && videoDropCursor !== undefined) {
+                videoDropCursor = inserted.startTime + inserted.duration;
+              }
+            } else {
+              const startAt = destTrack.type === 'overlay' ? overlayCursor : audioCursor;
+              const newClip: TimelineClip = {
+                id,
+                trackId: destTrack.id,
+                assetId: asset.id,
+                kind: asset.kind,
+                name: asset.name,
+                startTime: Number(startAt.toFixed(2)),
+                duration: dur,
+                sourceOffset: 0,
+                sourceDuration: asset.duration,
+                speed: 1,
+                volume: 100,
+                fadeIn: asset.kind === 'audio' ? 0.2 : 0,
+                fadeOut: asset.kind === 'audio' ? 0.35 : 0,
+                muted: false,
+                transform:
+                  destTrack.type === 'overlay'
+                    ? { ...createDefaultTransform(), scale: 0.72, x: 0.25, y: 0.2 }
+                    : createDefaultTransform(),
+                color: createDefaultColor(),
+                chromaKey: createDefaultChromaKey(),
+                inAnimation: destTrack.type === 'overlay' ? 'fade' : 'none',
+                outAnimation: destTrack.type === 'overlay' ? 'fade' : 'none',
+                inAnimDuration: 0.35,
+                outAnimDuration: 0.35,
+                transitionIn: { type: 'none', duration: 0.6 },
+              };
+              workingState = {
+                ...workingState,
+                clips: [...workingState.clips, newClip],
+              };
+              if (destTrack.type === 'overlay') overlayCursor += dur;
+              else audioCursor += dur;
+            }
+          }
+
+          if (createdIds.length === 0) return prev;
+          const packed = packMainTrack(workingState);
+          const firstClip = packed.clips.find((c) => c.id === createdIds[0]);
+          if (firstClip) {
+            const firstTrack = packed.tracks.find((t) => t.id === firstClip.trackId);
+            firstPlacedWindow = {
+              startTime: firstClip.startTime,
+              duration: firstClip.duration,
+              isMainVideo: firstTrack?.type === 'video',
+            };
+          }
+          return packed;
+        });
+
+        if (createdIds.length > 0) {
+          setSelectedClipId(createdIds[createdIds.length - 1]);
+          if (firstPlacedWindow) {
+            const w = firstPlacedWindow as {
+              startTime: number;
+              duration: number;
+              isMainVideo: boolean;
+            };
+            if (
+              w.isMainVideo ||
+              curPlayhead < w.startTime - 0.02 ||
+              curPlayhead >= w.startTime + w.duration
+            ) {
+              setPlayheadTime(w.startTime);
+            }
+          }
+          if (errors.length > 0) {
+            setAiStatusMessage({
+              type: 'error',
+              text: `Imported ${createdIds.length} clip(s), skipped ${errors.length}: ${errors[0]}`,
+            });
+          } else {
+            setAiStatusMessage({
+              type: 'info',
+              text:
+                createdIds.length === 1
+                  ? `Added "${importedAssets[0].name}" to timeline.`
+                  : `Added ${createdIds.length} clips to timeline.`,
+            });
+          }
+        }
+      } finally {
+        setIsImportingMedia(false);
       }
     },
-    [playheadTime, commitProjectChange]
+    [commitProjectChange]
   );
 
   const handleUpdateClip = useCallback(
@@ -1046,6 +1286,7 @@ export default function App() {
       const target = projectRef.current.clips.find((c) => c.id === clipId);
       if (!target) return;
 
+      setIsImportingMedia(true);
       try {
         const { asset, blob } = await loadLocalMediaFile(picked[0]);
         void saveMediaBlobToDB({
@@ -1064,6 +1305,8 @@ export default function App() {
               ? err.message
               : `Could not load replacement file ${picked[0].name}.`,
         });
+      } finally {
+        setIsImportingMedia(false);
       }
     },
     [handleReplaceClipWithAsset]
@@ -2110,10 +2353,15 @@ export default function App() {
         snapEnabled={snapEnabled}
         sidebarCollapsed={trackSidebarCollapsed}
         onToggleSidebar={toggleTrackSidebar}
-        onDirectImportFiles={(files, target) => void handleDirectImportToTimeline(files, target)}
+        onDirectImportFiles={(files, target, explicitTrackId, explicitTime) =>
+          void handleDirectImportToTimeline(files, target, explicitTrackId, explicitTime)
+        }
         onReplaceSelectedFromFiles={(clipId, files) =>
           void handleReplaceClipFromFiles(clipId, files)
         }
+        isImportingMedia={isImportingMedia}
+        importStatus={aiStatusMessage}
+        onDismissImportStatus={() => setAiStatusMessage(null)}
         onQuickAddText={handleAddBlankText}
         onQuickAddEffect={() => handleAddEffectLayerClip('blur', true)}
         onChangeZoom={setZoomPxPerSec}
@@ -2134,11 +2382,36 @@ export default function App() {
           const asset = assetsMap.get(assetId);
           const track = project.tracks.find((t) => t.id === trackId);
           if (!asset || !track) return;
-          if (track.type === 'audio' && asset.kind !== 'audio') return;
-          if (track.type !== 'audio' && asset.kind === 'audio') return;
+          if (asset.kind === 'audio') {
+            const audioTrack =
+              track.type === 'audio'
+                ? track
+                : project.tracks.find((t) => t.type === 'audio');
+            handleAddMediaClip(asset, 'audio', audioTrack?.id, time);
+            return;
+          }
+          if (track.type === 'audio') {
+            setAiStatusMessage({
+              type: 'error',
+              text: 'Drop videos or photos onto a Video or Overlay track.',
+            });
+            return;
+          }
+          if (track.type === 'text' || track.type === 'effect') {
+            const fallbackOverlay = project.tracks.find((t) => t.type === 'overlay');
+            const fallbackVideo = project.tracks.find((t) => t.type === 'video');
+            const dest = fallbackOverlay || fallbackVideo;
+            handleAddMediaClip(
+              asset,
+              dest?.type === 'video' ? 'video' : 'overlay',
+              dest?.id,
+              time
+            );
+            return;
+          }
           handleAddMediaClip(
             asset,
-            track.type === 'overlay' ? 'overlay' : track.type === 'audio' ? 'audio' : 'video',
+            track.type === 'overlay' ? 'overlay' : 'video',
             trackId,
             time
           );

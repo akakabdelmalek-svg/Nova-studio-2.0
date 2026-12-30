@@ -145,7 +145,75 @@ export const AUDIO_MEDIA_FILE_INPUT_ACCEPT: string | undefined =
     ? undefined
     : '.mp3,.wav,.m4a,.aac,.ogg,.oga,.flac,.opus,.weba,.wma,.aiff,.aif,audio/*';
 
-function detectLocalMediaKind(file: File): 'video' | 'audio' | 'image' {
+async function detectMagicMediaKind(file: File): Promise<'video' | 'audio' | 'image' | null> {
+  try {
+    const slice = file.slice(0, 16);
+    const buf = await slice.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    if (bytes.length < 4) return null;
+
+    // ISO Base Media File Format: MP4, MOV, M4V, 3GP, M4A
+    const box4 = String.fromCharCode(bytes[4] || 0, bytes[5] || 0, bytes[6] || 0, bytes[7] || 0);
+    if (box4 === 'ftyp') {
+      const brand = String.fromCharCode(bytes[8] || 0, bytes[9] || 0, bytes[10] || 0, bytes[11] || 0);
+      if (brand === 'M4A ' || brand === 'M4B ') return 'audio';
+      if (brand === 'avif' || brand === 'heic' || brand === 'heix' || brand === 'mif1') return 'image';
+      return 'video';
+    }
+
+    // EBML header: WebM / Matroska (.webm, .mkv)
+    if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
+      return 'video';
+    }
+
+    // RIFF container: AVI, WAVE, WEBP
+    if (bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && bytes.length >= 12) {
+      const sub = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]);
+      if (sub === 'AVI ') return 'video';
+      if (sub === 'WAVE') return 'audio';
+      if (sub === 'WEBP') return 'image';
+    }
+
+    // MPEG-TS sync byte or MPEG-PS pack header
+    if (bytes[0] === 0x00 && bytes[1] === 0x00 && bytes[2] === 0x01 && (bytes[3] === 0xba || bytes[3] === 0xb3)) {
+      return 'video';
+    }
+
+    // FLV
+    if (bytes[0] === 0x46 && bytes[1] === 0x4c && bytes[2] === 0x56 && bytes[3] === 0x01) {
+      return 'video';
+    }
+
+    // Ogg container
+    if (bytes[0] === 0x4f && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53) {
+      return 'audio';
+    }
+
+    // MP3 (ID3 or MPEG frame sync), FLAC
+    if (
+      (bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) ||
+      (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0) ||
+      (bytes[0] === 0x66 && bytes[1] === 0x4c && bytes[2] === 0x61 && bytes[3] === 0x43)
+    ) {
+      return 'audio';
+    }
+
+    // PNG, JPEG, GIF, BMP
+    if (
+      (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) ||
+      (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) ||
+      (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) ||
+      (bytes[0] === 0x42 && bytes[1] === 0x4d)
+    ) {
+      return 'image';
+    }
+  } catch {
+    // ignore slice errors
+  }
+  return null;
+}
+
+async function detectLocalMediaKind(file: File): Promise<'video' | 'audio' | 'image'> {
   const mime = (file.type || '').toLowerCase();
   if (
     mime.startsWith('video/') ||
@@ -171,160 +239,293 @@ function detectLocalMediaKind(file: File): 'video' | 'audio' | 'image' {
   if (/\.(mp3|wav|m4a|aac|ogg|oga|flac|opus|weba|wma|aiff|aif)$/i.test(file.name)) {
     return 'audio';
   }
+  if (/\.(jpg|jpeg|png|webp|gif|bmp|svg|avif|heic|heif)$/i.test(file.name)) {
+    return 'image';
+  }
+
+  // Fallback for extensionless/MIME-less files (e.g. Android MediaStore IDs like "1000162714")
+  const magic = await detectMagicMediaKind(file);
+  if (magic) return magic;
   return 'image';
 }
 
-async function extractVideoThumbnails(videoUrl: string, duration: number, count = 4): Promise<{
+function isCanvasMostlyBlack(canvas: HTMLCanvasElement): boolean {
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return false;
+  try {
+    const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    const step = Math.max(4, Math.floor(data.length / 400) * 4);
+    for (let i = 0; i < data.length; i += step) {
+      if (data[i] > 14 || data[i + 1] > 14 || data[i + 2] > 14) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function probeVideoAndExtractThumbnails(
+  videoUrl: string,
+  fileName: string,
+  count = 4
+): Promise<{
+  duration: number;
   width: number;
   height: number;
+  thumbnailUrl?: string;
   thumbnails: string[];
 }> {
-  return new Promise((resolve) => {
-    const video = document.createElement('video');
-    video.src = videoUrl;
-    video.muted = true;
-    video.playsInline = true;
-    video.preload = 'auto';
+  const video = document.createElement('video');
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = 'auto';
+  video.style.position = 'fixed';
+  video.style.left = '-9999px';
+  video.style.top = '-9999px';
+  video.style.width = '2px';
+  video.style.height = '2px';
+  video.style.opacity = '0.001';
+  video.style.pointerEvents = 'none';
+  document.body?.appendChild(video);
 
-    const thumbnails: string[] = [];
-    let currentIdx = 0;
-    let settled = false;
-    let timeoutId: number | null = null;
-    let seekTimerId: number | null = null;
-
-    const finish = (result: { width: number; height: number; thumbnails: string[] }) => {
-      if (settled) return;
-      settled = true;
-      if (timeoutId !== null) window.clearTimeout(timeoutId);
-      if (seekTimerId !== null) window.clearTimeout(seekTimerId);
-      video.onloadeddata = null;
-      video.onseeked = null;
-      video.onerror = null;
+  const cleanup = () => {
+    video.onloadedmetadata = null;
+    video.onloadeddata = null;
+    video.oncanplay = null;
+    video.ondurationchange = null;
+    video.onseeked = null;
+    video.onerror = null;
+    try {
+      video.pause();
       video.removeAttribute('src');
       video.load();
-      resolve(result);
-    };
+      video.parentNode?.removeChild(video);
+    } catch {
+      // ignore
+    }
+  };
 
-    timeoutId = window.setTimeout(() => {
-      finish({ width: video.videoWidth || 1280, height: video.videoHeight || 720, thumbnails });
-    }, 2600);
+  try {
+    const ready = await new Promise<{ duration: number; width: number; height: number; errorMsg?: string }>(
+      (resolve) => {
+        let done = false;
+        let resolvedMeta = false;
+        let timerId = 0;
 
-    video.onloadeddata = () => {
-      if (settled) return;
-      const w = video.videoWidth || 1280;
-      const h = video.videoHeight || 720;
+        const readFiniteDuration = () => {
+          const d = video.duration;
+          return Number.isFinite(d) && d > 0 ? d : 0;
+        };
+
+        const finish = (errorMsg?: string) => {
+          if (done) return;
+          done = true;
+          window.clearTimeout(timerId);
+          video.onloadedmetadata = null;
+          video.onloadeddata = null;
+          video.oncanplay = null;
+          video.ondurationchange = null;
+          video.onseeked = null;
+          video.onerror = null;
+          const d = readFiniteDuration();
+          resolve({
+            duration: d > 0 ? d : 5,
+            width: video.videoWidth > 0 ? video.videoWidth : 1280,
+            height: video.videoHeight > 0 ? video.videoHeight : 720,
+            errorMsg,
+          });
+        };
+
+        timerId = window.setTimeout(() => {
+          finish(
+            video.error && video.videoWidth === 0
+              ? `Could not decode video "${fileName}". Codec or format is unsupported.`
+              : undefined
+          );
+        }, 4500);
+
+        const tryFinishReady = () => {
+          if (done) return;
+          if (video.readyState >= 2 && video.videoWidth > 0) {
+            const d = readFiniteDuration();
+            if (d > 0) {
+              finish();
+              return;
+            }
+            // Handle Infinity duration (WebM / fragmented MP4)
+            if (!resolvedMeta) {
+              resolvedMeta = true;
+              const onInfinityProbe = () => {
+                if (done) return;
+                if (readFiniteDuration() > 0) {
+                  try {
+                    video.currentTime = 0;
+                  } catch {
+                    // ignore
+                  }
+                  finish();
+                }
+              };
+              video.ondurationchange = onInfinityProbe;
+              video.onseeked = () => {
+                if (readFiniteDuration() > 0) {
+                  onInfinityProbe();
+                } else {
+                  finish();
+                }
+              };
+              try {
+                video.currentTime = 1e101;
+              } catch {
+                finish();
+              }
+            }
+          }
+        };
+
+        video.onloadedmetadata = () => {
+          tryFinishReady();
+        };
+        video.onloadeddata = () => {
+          tryFinishReady();
+        };
+        video.oncanplay = () => {
+          tryFinishReady();
+        };
+        video.onerror = () => {
+          if (video.videoWidth > 0) {
+            finish();
+          } else {
+            finish(`Could not load video "${fileName}". Format or codec may be unsupported.`);
+          }
+        };
+
+        video.src = videoUrl;
+        video.load();
+      }
+    );
+
+    if (ready.errorMsg && video.videoWidth === 0) {
+      throw new Error(ready.errorMsg);
+    }
+
+    const duration = ready.duration;
+    const width = video.videoWidth > 0 ? video.videoWidth : ready.width;
+    const height = video.videoHeight > 0 ? video.videoHeight : ready.height;
+    const thumbnails: string[] = [];
+    let bestThumb: string | undefined;
+
+    if (video.readyState >= 2 && video.videoWidth > 0) {
       const canvas = document.createElement('canvas');
       canvas.width = 160;
-      canvas.height = Math.max(90, Math.round((160 * h) / w));
+      canvas.height = Math.max(90, Math.round((160 * height) / Math.max(1, width)));
       const ctx = canvas.getContext('2d');
-      const safeDur = Number.isFinite(duration) && duration > 0 ? duration : 1;
 
-      // Capture first frame right away so even unseekable streams get a poster thumbnail
-      if (ctx) {
+      const captureCurrent = () => {
+        if (!ctx) return null;
         try {
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
           ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-          thumbnails.push(canvas.toDataURL('image/jpeg', 0.7));
+          return {
+            url: canvas.toDataURL('image/jpeg', 0.72),
+            isBlack: isCanvasMostlyBlack(canvas),
+          };
         } catch {
-          // ignore
+          return null;
         }
+      };
+
+      const seekTo = (targetTime: number) =>
+        new Promise<void>((resolve) => {
+          let settled = false;
+          const finishSeek = () => {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(timer);
+            video.onseeked = null;
+            resolve();
+          };
+          const timer = window.setTimeout(finishSeek, 750);
+          video.onseeked = finishSeek;
+          try {
+            if (Math.abs(video.currentTime - targetTime) < 0.04) {
+              finishSeek();
+              return;
+            }
+            video.currentTime = targetTime;
+          } catch {
+            finishSeek();
+          }
+        });
+
+      if (video.currentTime > 0.25) {
+        await seekTo(0.05);
       }
 
-      const captureNext = () => {
-        if (settled) return;
-        if (seekTimerId !== null) {
-          window.clearTimeout(seekTimerId);
-          seekTimerId = null;
-        }
-        if (currentIdx >= count) {
-          finish({ width: w, height: h, thumbnails });
-          return;
-        }
-        const targetTime = Math.min(
-          Math.max(0.05, (safeDur * (currentIdx + 0.5)) / count),
-          Math.max(0.05, safeDur - 0.05)
-        );
-        seekTimerId = window.setTimeout(() => {
-          finish({ width: w, height: h, thumbnails });
-        }, 700);
-        try {
-          video.currentTime = targetTime;
-        } catch {
-          finish({ width: w, height: h, thumbnails });
-        }
-      };
+      const firstShot = captureCurrent();
+      let firstWasBlack = false;
+      if (firstShot) {
+        thumbnails.push(firstShot.url);
+        bestThumb = firstShot.url;
+        firstWasBlack = firstShot.isBlack;
+      }
 
-      video.onseeked = () => {
-        if (settled) return;
-        if (ctx) {
-          try {
-            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-            thumbnails.push(canvas.toDataURL('image/jpeg', 0.7));
-          } catch {
-            // ignore
+      const safeDur = Number.isFinite(duration) && duration > 0.2 ? duration : 1;
+      const fractions = count <= 1 ? [] : Array.from({ length: count - 1 }, (_, i) => (i + 1) / count);
+      for (const frac of fractions) {
+        const targetTime = Math.max(0.05, Math.min(safeDur - 0.05, safeDur * frac));
+        await seekTo(targetTime);
+        const shot = captureCurrent();
+        if (shot) {
+          thumbnails.push(shot.url);
+          if ((firstWasBlack || !bestThumb) && !shot.isBlack) {
+            bestThumb = shot.url;
+            firstWasBlack = false;
           }
         }
-        currentIdx++;
-        captureNext();
-      };
+      }
+    }
 
-      currentIdx = thumbnails.length > 0 ? 1 : 0;
-      captureNext();
+    return {
+      duration,
+      width,
+      height,
+      thumbnailUrl: bestThumb || thumbnails[0],
+      thumbnails,
     };
-
-    video.onerror = () => {
-      finish({ width: 1280, height: 720, thumbnails: [] });
-    };
-  });
+  } finally {
+    cleanup();
+  }
 }
 
 export async function loadLocalMediaFile(
   file: File,
   existingId?: string
 ): Promise<{ asset: MediaAsset; blob: Blob }> {
+  if (file.size === 0) {
+    throw new Error(`File "${file.name}" is empty (0 bytes).`);
+  }
   const id = existingId || uid('asset');
   const url = URL.createObjectURL(file);
   const cleanName = file.name.replace(/\.[^/.]+$/, '') || file.name || 'Media';
-  const detectedKind = detectLocalMediaKind(file);
+  const detectedKind = await detectLocalMediaKind(file);
 
   if (detectedKind === 'video') {
-    const meta = await new Promise<{ duration: number; width: number; height: number }>((resolve) => {
-      const v = document.createElement('video');
-      v.preload = 'metadata';
-      v.muted = true;
-      v.playsInline = true;
-      let done = false;
-      const finish = (d: number, w: number, h: number) => {
-        if (done) return;
-        done = true;
-        window.clearTimeout(timer);
-        v.onloadedmetadata = null;
-        v.onloadeddata = null;
-        v.onerror = null;
-        v.removeAttribute('src');
-        v.load();
-        resolve({
-          duration: Number.isFinite(d) && d > 0 ? d : 5,
-          width: w > 0 ? w : 1280,
-          height: h > 0 ? h : 720,
-        });
-      };
-      const timer = window.setTimeout(
-        () => finish(v.duration, v.videoWidth, v.videoHeight),
-        2500
-      );
-      v.onloadedmetadata = () => {
-        if (Number.isFinite(v.duration) && v.duration > 0) {
-          finish(v.duration, v.videoWidth, v.videoHeight);
-        }
-      };
-      v.onloadeddata = () => finish(v.duration, v.videoWidth, v.videoHeight);
-      v.onerror = () => finish(5, 1280, 720);
-      v.src = url;
-    });
-
-    const thumbs = await extractVideoThumbnails(url, meta.duration, 5);
-    const width = thumbs.width > 0 ? thumbs.width : meta.width;
-    const height = thumbs.height > 0 ? thumbs.height : meta.height;
+    let probed: {
+      duration: number;
+      width: number;
+      height: number;
+      thumbnailUrl?: string;
+      thumbnails: string[];
+    };
+    try {
+      probed = await probeVideoAndExtractThumbnails(url, file.name, 4);
+    } catch (err) {
+      URL.revokeObjectURL(url);
+      throw err;
+    }
     return {
       blob: file,
       asset: {
@@ -332,11 +533,11 @@ export async function loadLocalMediaFile(
         name: cleanName,
         kind: 'video',
         url,
-        duration: meta.duration,
-        width,
-        height,
-        thumbnailUrl: thumbs.thumbnails[0],
-        thumbnails: thumbs.thumbnails,
+        duration: probed.duration,
+        width: probed.width,
+        height: probed.height,
+        thumbnailUrl: probed.thumbnailUrl,
+        thumbnails: probed.thumbnails,
         mimeType: file.type || 'video/mp4',
       },
     };
