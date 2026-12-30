@@ -18,6 +18,7 @@ import {
   ProjectState,
 } from '../types/studio';
 import { formatTimecode } from '../utils/defaults';
+import { MEDIA_FILE_INPUT_ACCEPT } from '../utils/mediaLoader';
 import { saveVideoToDevice } from '../utils/videoSaver';
 import { NewProjectConfig, NewProjectModal } from './NewProjectModal';
 import { NovaLogo } from './NovaLogo';
@@ -186,19 +187,20 @@ export const HomeView: React.FC<HomeViewProps> = ({
         ref={fileInputRef}
         type="file"
         multiple
-        accept="video/*,image/*,audio/*"
+        accept={MEDIA_FILE_INPUT_ACCEPT}
         className="hidden"
         onChange={(e) => {
-          if (e.target.files && e.target.files.length > 0) {
+          const picked = e.target.files ? Array.from(e.target.files) : [];
+          e.target.value = '';
+          if (picked.length > 0) {
             onCreateNewVideo({
               name: `Video ${projects.length + 1}`,
               aspectRatio: selectedRatio,
               fps: 30,
               backgroundColor: '#090b0f',
               mediaFitMode: 'fill',
-              initialFiles: e.target.files,
+              initialFiles: picked,
             });
-            e.target.value = '';
           }
         }}
       />

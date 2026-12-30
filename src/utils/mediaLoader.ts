@@ -130,6 +130,50 @@ export function getBuiltInAssets(): MediaAsset[] {
   return [...visualAssets, ...audioAssets];
 }
 
+export const MEDIA_FILE_INPUT_ACCEPT: string | undefined =
+  typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent)
+    ? undefined
+    : '.mp4,.m4v,.mov,.webm,.mkv,.avi,.3gp,.ogv,.flv,.wmv,.ts,.mts,.mpeg,.mpg,.jpg,.jpeg,.png,.webp,.gif,.bmp,.svg,.mp3,.wav,.m4a,.aac,.ogg,.flac,.opus,.weba,.wma,video/*,image/*,audio/*';
+
+export const VISUAL_MEDIA_FILE_INPUT_ACCEPT: string | undefined =
+  typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent)
+    ? undefined
+    : '.mp4,.m4v,.mov,.webm,.mkv,.avi,.3gp,.ogv,.flv,.wmv,.ts,.mts,.mpeg,.mpg,.jpg,.jpeg,.png,.webp,.gif,.bmp,.svg,video/*,image/*';
+
+export const AUDIO_MEDIA_FILE_INPUT_ACCEPT: string | undefined =
+  typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent)
+    ? undefined
+    : '.mp3,.wav,.m4a,.aac,.ogg,.oga,.flac,.opus,.weba,.wma,.aiff,.aif,audio/*';
+
+function detectLocalMediaKind(file: File): 'video' | 'audio' | 'image' {
+  const mime = (file.type || '').toLowerCase();
+  if (
+    mime.startsWith('video/') ||
+    mime === 'application/mp4' ||
+    mime === 'application/x-mpegurl' ||
+    mime === 'application/vnd.apple.mpegurl'
+  ) {
+    return 'video';
+  }
+  if (mime.startsWith('audio/')) {
+    return 'audio';
+  }
+  if (mime.startsWith('image/')) {
+    return 'image';
+  }
+  if (
+    /\.(mp4|m4v|mov|webm|mkv|avi|3gp|3g2|ogv|flv|wmv|ts|mts|m2ts|mpeg|mpg|vob|asf)$/i.test(
+      file.name
+    )
+  ) {
+    return 'video';
+  }
+  if (/\.(mp3|wav|m4a|aac|ogg|oga|flac|opus|weba|wma|aiff|aif)$/i.test(file.name)) {
+    return 'audio';
+  }
+  return 'image';
+}
+
 async function extractVideoThumbnails(videoUrl: string, duration: number, count = 4): Promise<{
   width: number;
   height: number;
@@ -137,20 +181,22 @@ async function extractVideoThumbnails(videoUrl: string, duration: number, count 
 }> {
   return new Promise((resolve) => {
     const video = document.createElement('video');
-    video.crossOrigin = 'anonymous';
     video.src = videoUrl;
     video.muted = true;
+    video.playsInline = true;
     video.preload = 'auto';
 
     const thumbnails: string[] = [];
     let currentIdx = 0;
     let settled = false;
     let timeoutId: number | null = null;
+    let seekTimerId: number | null = null;
 
     const finish = (result: { width: number; height: number; thumbnails: string[] }) => {
       if (settled) return;
       settled = true;
       if (timeoutId !== null) window.clearTimeout(timeoutId);
+      if (seekTimerId !== null) window.clearTimeout(seekTimerId);
       video.onloadeddata = null;
       video.onseeked = null;
       video.onerror = null;
@@ -161,20 +207,34 @@ async function extractVideoThumbnails(videoUrl: string, duration: number, count 
 
     timeoutId = window.setTimeout(() => {
       finish({ width: video.videoWidth || 1280, height: video.videoHeight || 720, thumbnails });
-    }, 5000);
+    }, 2600);
 
     video.onloadeddata = () => {
       if (settled) return;
-      const w = video.videoWidth || 640;
-      const h = video.videoHeight || 360;
+      const w = video.videoWidth || 1280;
+      const h = video.videoHeight || 720;
       const canvas = document.createElement('canvas');
       canvas.width = 160;
       canvas.height = Math.max(90, Math.round((160 * h) / w));
       const ctx = canvas.getContext('2d');
       const safeDur = Number.isFinite(duration) && duration > 0 ? duration : 1;
 
+      // Capture first frame right away so even unseekable streams get a poster thumbnail
+      if (ctx) {
+        try {
+          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+          thumbnails.push(canvas.toDataURL('image/jpeg', 0.7));
+        } catch {
+          // ignore
+        }
+      }
+
       const captureNext = () => {
         if (settled) return;
+        if (seekTimerId !== null) {
+          window.clearTimeout(seekTimerId);
+          seekTimerId = null;
+        }
         if (currentIdx >= count) {
           finish({ width: w, height: h, thumbnails });
           return;
@@ -183,6 +243,9 @@ async function extractVideoThumbnails(videoUrl: string, duration: number, count 
           Math.max(0.05, (safeDur * (currentIdx + 0.5)) / count),
           Math.max(0.05, safeDur - 0.05)
         );
+        seekTimerId = window.setTimeout(() => {
+          finish({ width: w, height: h, thumbnails });
+        }, 700);
         try {
           video.currentTime = targetTime;
         } catch {
@@ -193,17 +256,18 @@ async function extractVideoThumbnails(videoUrl: string, duration: number, count 
       video.onseeked = () => {
         if (settled) return;
         if (ctx) {
-          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
           try {
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
             thumbnails.push(canvas.toDataURL('image/jpeg', 0.7));
           } catch {
-            // ignore tainted canvas
+            // ignore
           }
         }
         currentIdx++;
         captureNext();
       };
 
+      currentIdx = thumbnails.length > 0 ? 1 : 0;
       captureNext();
     };
 
@@ -219,30 +283,48 @@ export async function loadLocalMediaFile(
 ): Promise<{ asset: MediaAsset; blob: Blob }> {
   const id = existingId || uid('asset');
   const url = URL.createObjectURL(file);
-  const cleanName = file.name.replace(/\.[^/.]+$/, '');
+  const cleanName = file.name.replace(/\.[^/.]+$/, '') || file.name || 'Media';
+  const detectedKind = detectLocalMediaKind(file);
 
-  if (file.type.startsWith('video/')) {
-    const duration = await new Promise<number>((resolve) => {
+  if (detectedKind === 'video') {
+    const meta = await new Promise<{ duration: number; width: number; height: number }>((resolve) => {
       const v = document.createElement('video');
       v.preload = 'metadata';
+      v.muted = true;
+      v.playsInline = true;
       let done = false;
-      const finish = (d: number) => {
+      const finish = (d: number, w: number, h: number) => {
         if (done) return;
         done = true;
         window.clearTimeout(timer);
         v.onloadedmetadata = null;
+        v.onloadeddata = null;
         v.onerror = null;
         v.removeAttribute('src');
         v.load();
-        resolve(d);
+        resolve({
+          duration: Number.isFinite(d) && d > 0 ? d : 5,
+          width: w > 0 ? w : 1280,
+          height: h > 0 ? h : 720,
+        });
       };
-      const timer = window.setTimeout(() => finish(5), 4000);
-      v.onloadedmetadata = () => finish(Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 5);
-      v.onerror = () => finish(5);
+      const timer = window.setTimeout(
+        () => finish(v.duration, v.videoWidth, v.videoHeight),
+        2500
+      );
+      v.onloadedmetadata = () => {
+        if (Number.isFinite(v.duration) && v.duration > 0) {
+          finish(v.duration, v.videoWidth, v.videoHeight);
+        }
+      };
+      v.onloadeddata = () => finish(v.duration, v.videoWidth, v.videoHeight);
+      v.onerror = () => finish(5, 1280, 720);
       v.src = url;
     });
 
-    const { width, height, thumbnails } = await extractVideoThumbnails(url, duration, 5);
+    const thumbs = await extractVideoThumbnails(url, meta.duration, 5);
+    const width = thumbs.width > 0 ? thumbs.width : meta.width;
+    const height = thumbs.height > 0 ? thumbs.height : meta.height;
     return {
       blob: file,
       asset: {
@@ -250,17 +332,17 @@ export async function loadLocalMediaFile(
         name: cleanName,
         kind: 'video',
         url,
-        duration,
+        duration: meta.duration,
         width,
         height,
-        thumbnailUrl: thumbnails[0],
-        thumbnails,
-        mimeType: file.type,
+        thumbnailUrl: thumbs.thumbnails[0],
+        thumbnails: thumbs.thumbnails,
+        mimeType: file.type || 'video/mp4',
       },
     };
   }
 
-  if (file.type.startsWith('audio/')) {
+  if (detectedKind === 'audio') {
     try {
       const decoded = await audioEngine.decodeUrl(id, url);
       return {

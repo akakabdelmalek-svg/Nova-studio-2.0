@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
   ChevronFirst,
   ChevronLast,
   ChevronLeft,
@@ -29,6 +30,11 @@ import {
 import { MediaAsset, ProjectState, TimelineClip, Track, TrackType } from '../types/studio';
 import { formatTimecode } from '../utils/defaults';
 import { MIN_CLIP_DUR } from '../utils/magneticTimeline';
+import {
+  AUDIO_MEDIA_FILE_INPUT_ACCEPT,
+  MEDIA_FILE_INPUT_ACCEPT,
+  VISUAL_MEDIA_FILE_INPUT_ACCEPT,
+} from '../utils/mediaLoader';
 
 interface TimelineProps {
   project: ProjectState;
@@ -40,7 +46,8 @@ interface TimelineProps {
   snapEnabled: boolean;
   sidebarCollapsed?: boolean;
   onToggleSidebar?: () => void;
-  onDirectImportFiles?: (files: FileList, target: 'auto' | 'video' | 'overlay' | 'audio') => void;
+  onDirectImportFiles?: (files: FileList | File[], target: 'auto' | 'video' | 'overlay' | 'audio') => void;
+  onReplaceSelectedFromFiles?: (clipId: string, files: FileList | File[]) => void;
   onQuickAddText?: () => void;
   onQuickAddEffect?: () => void;
   onChangeZoom: (pxPerSec: number) => void;
@@ -101,6 +108,7 @@ export const Timeline: React.FC<TimelineProps> = ({
   sidebarCollapsed = false,
   onToggleSidebar,
   onDirectImportFiles,
+  onReplaceSelectedFromFiles,
   onQuickAddText,
   onQuickAddEffect,
   onChangeZoom,
@@ -129,6 +137,8 @@ export const Timeline: React.FC<TimelineProps> = ({
   const mobileToolbarRef = useRef<HTMLDivElement>(null);
   const directImportRef = useRef<HTMLInputElement>(null);
   const directTargetRef = useRef<'auto' | 'video' | 'overlay' | 'audio'>('auto');
+  const replaceImportRef = useRef<HTMLInputElement>(null);
+  const replaceClipIdRef = useRef<string | null>(null);
   const programmaticScrollRef = useRef(false);
   const userScrollLockRef = useRef(0);
   const [laneViewportW, setLaneViewportW] = useState(400);
@@ -328,13 +338,46 @@ export const Timeline: React.FC<TimelineProps> = ({
     }
   };
 
+  const selectedClip = selectedClipId
+    ? project.clips.find((c) => c.id === selectedClipId) || null
+    : null;
+  const canReplaceSelectedClip = Boolean(
+    selectedClip &&
+      (selectedClip.kind === 'video' ||
+        selectedClip.kind === 'image' ||
+        selectedClip.kind === 'color' ||
+        selectedClip.kind === 'audio')
+  );
+
   const openDirectImport = (target: 'auto' | 'video' | 'overlay' | 'audio') => {
     directTargetRef.current = target;
     if (directImportRef.current) {
-      directImportRef.current.accept =
-        target === 'audio' ? 'audio/*' : target === 'video' || target === 'overlay' ? 'video/*,image/*' : 'video/*,image/*,audio/*';
+      const acceptVal =
+        target === 'audio'
+          ? AUDIO_MEDIA_FILE_INPUT_ACCEPT
+          : target === 'video' || target === 'overlay'
+            ? VISUAL_MEDIA_FILE_INPUT_ACCEPT
+            : MEDIA_FILE_INPUT_ACCEPT;
+      if (acceptVal) {
+        directImportRef.current.accept = acceptVal;
+      } else {
+        directImportRef.current.removeAttribute('accept');
+      }
       directImportRef.current.click();
     }
+  };
+
+  const openReplaceSelectedPicker = () => {
+    if (!selectedClip || !canReplaceSelectedClip || !replaceImportRef.current) return;
+    replaceClipIdRef.current = selectedClip.id;
+    const acceptVal =
+      selectedClip.kind === 'audio' ? AUDIO_MEDIA_FILE_INPUT_ACCEPT : VISUAL_MEDIA_FILE_INPUT_ACCEPT;
+    if (acceptVal) {
+      replaceImportRef.current.accept = acceptVal;
+    } else {
+      replaceImportRef.current.removeAttribute('accept');
+    }
+    replaceImportRef.current.click();
   };
 
   // Measure scrollable viewport width so time 0 and end align with KineMaster's fixed center playhead
@@ -640,12 +683,29 @@ export const Timeline: React.FC<TimelineProps> = ({
         ref={directImportRef}
         type="file"
         multiple
-        accept="video/*,image/*,audio/*"
+        accept={MEDIA_FILE_INPUT_ACCEPT}
         className="hidden"
         onChange={(e) => {
-          if (e.target.files && e.target.files.length > 0 && onDirectImportFiles) {
-            onDirectImportFiles(e.target.files, directTargetRef.current);
-            e.target.value = '';
+          const picked = e.target.files ? Array.from(e.target.files) : [];
+          e.target.value = '';
+          if (picked.length > 0 && onDirectImportFiles) {
+            onDirectImportFiles(picked, directTargetRef.current);
+          }
+        }}
+      />
+
+      {/* Hidden Replace Selected Clip Media Picker */}
+      <input
+        ref={replaceImportRef}
+        type="file"
+        accept={VISUAL_MEDIA_FILE_INPUT_ACCEPT}
+        className="hidden"
+        onChange={(e) => {
+          const picked = e.target.files ? Array.from(e.target.files) : [];
+          e.target.value = '';
+          const targetClipId = replaceClipIdRef.current;
+          if (picked.length > 0 && targetClipId && onReplaceSelectedFromFiles) {
+            onReplaceSelectedFromFiles(targetClipId, picked);
           }
         }}
       />
@@ -793,6 +853,19 @@ export const Timeline: React.FC<TimelineProps> = ({
             <Copy className="w-3.5 h-3.5" />
             <span>Duplicate</span>
           </button>
+
+          {onReplaceSelectedFromFiles && (
+            <button
+              type="button"
+              disabled={!canReplaceSelectedClip}
+              onClick={openReplaceSelectedPicker}
+              title="Replace selected clip's video, image, or audio"
+              className="h-8 px-2 shrink-0 rounded text-xs font-medium text-sky-300 hover:bg-sky-500/10 disabled:text-slate-600 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5" />
+              <span>Replace</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -1090,6 +1163,19 @@ export const Timeline: React.FC<TimelineProps> = ({
             <span>Dup</span>
           </button>
 
+          {onReplaceSelectedFromFiles && (
+            <button
+              type="button"
+              disabled={!canReplaceSelectedClip}
+              onClick={openReplaceSelectedPicker}
+              title="Replace Selected Media"
+              className="h-7 px-1.5 shrink-0 rounded text-[11px] font-medium text-sky-300 hover:bg-sky-500/10 disabled:text-slate-600 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5" />
+              <span>Replace</span>
+            </button>
+          )}
+
           <button
             type="button"
             disabled={!selectedClipId}
@@ -1321,6 +1407,16 @@ export const Timeline: React.FC<TimelineProps> = ({
                         const assetId = e.dataTransfer.getData('application/nova-asset-id');
                         if (assetId) {
                           onDropAssetOnTrack(assetId, track.id, timeFromClientX(e.clientX));
+                          return;
+                        }
+                        if (e.dataTransfer.files && e.dataTransfer.files.length > 0 && onDirectImportFiles) {
+                          const target =
+                            track.type === 'overlay'
+                              ? 'overlay'
+                              : track.type === 'audio'
+                                ? 'audio'
+                                : 'video';
+                          onDirectImportFiles(Array.from(e.dataTransfer.files), target);
                         }
                       }}
                       className={`${isMainVideo ? 'h-14 lg:h-16' : 'h-11 lg:h-12'} relative ${

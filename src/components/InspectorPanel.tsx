@@ -34,6 +34,7 @@ import {
   CustomFontRecord,
   CustomTextFormatRecord,
   KeyframeEasing,
+  MediaAsset,
   MediaFitMode,
   OverallAnimationPreset,
   PipFitMode,
@@ -66,6 +67,10 @@ import {
   FontOption,
   buildCanvasFontCss,
 } from '../utils/fonts';
+import {
+  AUDIO_MEDIA_FILE_INPUT_ACCEPT,
+  VISUAL_MEDIA_FILE_INPUT_ACCEPT,
+} from '../utils/mediaLoader';
 import { AnimationPreviewTile } from './AnimationPreviewTile';
 import { EffectPreviewCanvas } from './EffectTransitionPreview';
 
@@ -79,12 +84,15 @@ interface InspectorPanelProps {
   isPickingTrackTarget: boolean;
   customFonts?: CustomFontRecord[];
   customTextFormats?: CustomTextFormatRecord[];
+  assets?: MediaAsset[];
   autoFocusTextToken?: number;
   onSeek: (time: number) => void;
   onImportFonts?: (files: FileList | File[]) => void;
   onDeleteCustomFont?: (fontId: string) => void;
   onSaveCustomTextFormat?: (name: string, style: TextStyle) => void;
   onDeleteCustomTextFormat?: (formatId: string) => void;
+  onReplaceClipFromFiles?: (clipId: string, files: FileList | File[]) => void;
+  onReplaceClipWithAsset?: (clipId: string, asset: MediaAsset) => void;
   onUpdateProject: (patch: Partial<ProjectState>) => void;
   onUpdateClip: (clipId: string, updater: (clip: TimelineClip) => TimelineClip) => void;
   onSplitClip: (clipId: string) => void;
@@ -138,12 +146,15 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   isPickingTrackTarget,
   customFonts = [],
   customTextFormats = [],
+  assets = [],
   autoFocusTextToken = 0,
   onSeek,
   onImportFonts,
   onDeleteCustomFont,
   onSaveCustomTextFormat,
   onDeleteCustomTextFormat,
+  onReplaceClipFromFiles,
+  onReplaceClipWithAsset,
   onUpdateProject,
   onUpdateClip,
   onSplitClip,
@@ -167,8 +178,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const [animTab, setAnimTab] = useState<'in' | 'out' | 'overall'>('in');
   const [animCategory, setAnimCategory] = useState<AnimationCategory>('All');
   const [fxLayerSearch, setFxLayerSearch] = useState('');
+  const [replaceLibraryOpen, setReplaceLibraryOpen] = useState(false);
   const fontInputRef = useRef<HTMLInputElement>(null);
+  const replaceFileInputRef = useRef<HTMLInputElement>(null);
   const textAreaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    setReplaceLibraryOpen(false);
+  }, [selectedClip?.id]);
 
   useEffect(() => {
     if (autoFocusTextToken > 0 && selectedClip?.kind === 'text') {
@@ -393,6 +410,20 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </p>
         </div>
         <div className="flex items-center gap-1 shrink-0">
+          {(selectedClip.kind === 'video' ||
+            selectedClip.kind === 'image' ||
+            selectedClip.kind === 'color' ||
+            selectedClip.kind === 'audio') &&
+            onReplaceClipFromFiles && (
+              <button
+                type="button"
+                onClick={() => replaceFileInputRef.current?.click()}
+                title="Replace Clip Media"
+                className="p-1.5 rounded text-sky-300 hover:text-sky-200 hover:bg-sky-500/15 cursor-pointer"
+              >
+                <ArrowLeftRight className="w-3.5 h-3.5" />
+              </button>
+            )}
           <button
             type="button"
             onClick={() => onSplitClip(selectedClip.id)}
@@ -461,6 +492,127 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             {aiStatusMessage.text}
           </div>
         )}
+
+        {(selectedClip.kind === 'video' ||
+          selectedClip.kind === 'image' ||
+          selectedClip.kind === 'color' ||
+          selectedClip.kind === 'audio') &&
+          (onReplaceClipFromFiles || onReplaceClipWithAsset) && (() => {
+            const isAudioTarget = selectedClip.kind === 'audio';
+            const compatibleAssets = assets.filter((a) =>
+              isAudioTarget ? a.kind === 'audio' : a.kind !== 'audio'
+            );
+            return (
+              <>
+                <input
+                  ref={replaceFileInputRef}
+                  type="file"
+                  accept={
+                    isAudioTarget
+                      ? AUDIO_MEDIA_FILE_INPUT_ACCEPT
+                      : VISUAL_MEDIA_FILE_INPUT_ACCEPT
+                  }
+                  className="hidden"
+                  onChange={(e) => {
+                    const picked = e.target.files ? Array.from(e.target.files) : [];
+                    e.target.value = '';
+                    if (picked.length > 0 && onReplaceClipFromFiles) {
+                      onReplaceClipFromFiles(selectedClip.id, picked);
+                    }
+                  }}
+                />
+                {activeTab === 'basic' && (
+                  <div className="p-2.5 rounded-md bg-[#0E1117] border border-white/8 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-slate-200">
+                        Replace Media
+                      </span>
+                      <span className="text-[10px] text-slate-400 truncate max-w-[140px]">
+                        {selectedClip.name}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {onReplaceClipFromFiles && (
+                        <button
+                          type="button"
+                          onClick={() => replaceFileInputRef.current?.click()}
+                          className="py-1.5 px-2 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-sky-200 text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          <Upload className="w-3 h-3" />
+                          <span>From Device</span>
+                        </button>
+                      )}
+                      {onReplaceClipWithAsset && (
+                        <button
+                          type="button"
+                          onClick={() => setReplaceLibraryOpen((v) => !v)}
+                          className={`py-1.5 px-2 rounded border text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+                            replaceLibraryOpen
+                              ? 'bg-amber-500/15 border-amber-500/50 text-amber-300'
+                              : 'bg-[#161A23] border-white/10 text-slate-200 hover:border-white/25'
+                          }`}
+                        >
+                          <ArrowLeftRight className="w-3 h-3" />
+                          <span>From Library</span>
+                        </button>
+                      )}
+                    </div>
+                    {replaceLibraryOpen && onReplaceClipWithAsset && (
+                      <div className="pt-1.5 border-t border-white/8 space-y-1 max-h-44 overflow-y-auto pr-0.5">
+                        {compatibleAssets.length === 0 ? (
+                          <p className="text-[11px] text-slate-400 py-2 text-center">
+                            No compatible media in library yet.
+                          </p>
+                        ) : (
+                          compatibleAssets.map((a) => {
+                            const isCurrent = selectedClip.assetId === a.id;
+                            return (
+                              <button
+                                key={a.id}
+                                type="button"
+                                onClick={() => {
+                                  onReplaceClipWithAsset(selectedClip.id, a);
+                                  setReplaceLibraryOpen(false);
+                                }}
+                                className={`w-full p-1.5 rounded border text-left flex items-center gap-2 cursor-pointer transition-colors ${
+                                  isCurrent
+                                    ? 'bg-amber-500/12 border-amber-500/50 text-amber-200'
+                                    : 'bg-[#161A23] border-white/8 hover:border-white/25 text-slate-200'
+                                }`}
+                              >
+                                {a.kind === 'color' ? (
+                                  <span
+                                    className="w-8 h-5 rounded shrink-0 border border-white/15"
+                                    style={{ backgroundColor: a.color || '#111827' }}
+                                  />
+                                ) : a.thumbnailUrl ? (
+                                  <img
+                                    src={a.thumbnailUrl}
+                                    alt=""
+                                    className="w-8 h-5 rounded object-cover shrink-0 bg-black"
+                                  />
+                                ) : (
+                                  <span className="w-8 h-5 rounded shrink-0 bg-[#0B0D11] border border-white/10 flex items-center justify-center text-[9px] font-mono-tabular text-slate-400 uppercase">
+                                    {a.kind}
+                                  </span>
+                                )}
+                                <span className="text-[11px] font-medium truncate flex-1">
+                                  {a.name}
+                                </span>
+                                <span className="text-[10px] font-mono-tabular text-slate-400 shrink-0">
+                                  {a.duration.toFixed(1)}s
+                                </span>
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            );
+          })()}
 
         {activeTab === 'basic' && (() => {
           const localTime = Number(

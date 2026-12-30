@@ -54,7 +54,13 @@ import {
   saveThemePreferences,
 } from './utils/theme';
 import { loadCustomFontFace, readFontFileToRecord, unloadCustomFontFace } from './utils/fonts';
-import { getBuiltInAssets, loadLocalMediaFile } from './utils/mediaLoader';
+import {
+  AUDIO_MEDIA_FILE_INPUT_ACCEPT,
+  MEDIA_FILE_INPUT_ACCEPT,
+  VISUAL_MEDIA_FILE_INPUT_ACCEPT,
+  getBuiltInAssets,
+  loadLocalMediaFile,
+} from './utils/mediaLoader';
 import {
   createBlankProject,
   createStarterProject,
@@ -437,20 +443,24 @@ export default function App() {
   );
 
   // Import local files
-  const handleImportFiles = useCallback(async (files: FileList) => {
+  const handleImportFiles = useCallback(async (files: FileList | File[]) => {
+    const fileList = Array.from(files);
     const imported: MediaAsset[] = [];
-    for (const file of Array.from(files)) {
+    for (const file of fileList) {
       try {
         const { asset, blob } = await loadLocalMediaFile(file);
         imported.push(asset);
-        await saveMediaBlobToDB({
+        void saveMediaBlobToDB({
           id: asset.id,
           name: file.name,
           type: file.type,
           blob,
+        }).catch(() => {});
+      } catch (err) {
+        setAiStatusMessage({
+          type: 'error',
+          text: err instanceof Error ? err.message : `Could not import ${file.name}.`,
         });
-      } catch {
-        // skip unreadable file
       }
     }
     if (imported.length > 0) {
@@ -841,7 +851,7 @@ export default function App() {
 
   // Direct Multi-Media Import Straight to Timeline (skips manual library drag step)
   const handleDirectImportToTimeline = useCallback(
-    async (files: FileList, target: 'auto' | 'video' | 'overlay' | 'audio' = 'auto') => {
+    async (files: FileList | File[], target: 'auto' | 'video' | 'overlay' | 'audio' = 'auto') => {
       const fileList = Array.from(files);
       if (fileList.length === 0) return;
 
@@ -850,96 +860,105 @@ export default function App() {
         try {
           const { asset, blob } = await loadLocalMediaFile(file);
           importedAssets.push(asset);
-          await saveMediaBlobToDB({
+          void saveMediaBlobToDB({
             id: asset.id,
             name: file.name,
             type: file.type,
             blob,
+          }).catch(() => {});
+        } catch (err) {
+          setAiStatusMessage({
+            type: 'error',
+            text: err instanceof Error ? err.message : `Could not read ${file.name}.`,
           });
-        } catch {
-          // skip unreadable file
         }
       }
       if (importedAssets.length === 0) return;
 
       setAssets((prev) => [...importedAssets, ...prev]);
 
-      const snap = projectRef.current;
-      const mainTrack = snap.tracks.find((t) => t.type === 'video');
-      const overlayTrack = snap.tracks.find((t) => t.type === 'overlay');
-      const audioTrack = snap.tracks.find((t) => t.type === 'audio');
+      const createdIds: string[] = [];
+      commitProjectChange((prev) => {
+        const mainTrack = prev.tracks.find((t) => t.type === 'video');
+        const overlayTrack = prev.tracks.find((t) => t.type === 'overlay');
+        const audioTrack = prev.tracks.find((t) => t.type === 'audio');
 
-      let mainCursor = mainTrack
-        ? snap.clips
-            .filter((c) => c.trackId === mainTrack.id)
-            .reduce((acc, c) => Math.max(acc, c.startTime + c.duration), 0)
-        : playheadTime;
-      let overlayCursor = playheadTime;
-      let audioCursor = playheadTime;
+        let mainCursor = mainTrack
+          ? prev.clips
+              .filter((c) => c.trackId === mainTrack.id)
+              .reduce((acc, c) => Math.max(acc, c.startTime + c.duration), 0)
+          : playheadTime;
+        let overlayCursor = playheadTime;
+        let audioCursor = playheadTime;
 
-      const newClips: TimelineClip[] = [];
-      for (const asset of importedAssets) {
-        const resolvedType: TrackType =
-          target === 'auto'
-            ? asset.kind === 'audio'
-              ? 'audio'
-              : 'video'
-            : target === 'audio' || asset.kind === 'audio'
-              ? 'audio'
-              : target;
+        const newClips: TimelineClip[] = [];
+        for (const asset of importedAssets) {
+          const resolvedType: TrackType =
+            target === 'auto'
+              ? asset.kind === 'audio'
+                ? 'audio'
+                : 'video'
+              : target === 'audio' || asset.kind === 'audio'
+                ? 'audio'
+                : target;
 
-        const destTrack =
-          resolvedType === 'audio'
-            ? audioTrack
-            : resolvedType === 'overlay'
-              ? overlayTrack || mainTrack
-              : mainTrack;
-        if (!destTrack) continue;
+          const destTrack =
+            resolvedType === 'audio'
+              ? audioTrack
+              : resolvedType === 'overlay'
+                ? overlayTrack || mainTrack
+                : mainTrack || overlayTrack;
+          if (!destTrack) continue;
 
-        const startAt =
-          resolvedType === 'video'
-            ? mainCursor
-            : resolvedType === 'overlay'
-              ? overlayCursor
-              : audioCursor;
+          const startAt =
+            destTrack.type === 'video'
+              ? mainCursor
+              : destTrack.type === 'overlay'
+                ? overlayCursor
+                : audioCursor;
 
-        const dur = Math.max(MIN_CLIP_DUR, Number(asset.duration.toFixed(2)));
-        newClips.push({
-          id: uid('clip'),
-          trackId: destTrack.id,
-          assetId: asset.id,
-          kind: asset.kind,
-          name: asset.name,
-          startTime: Number(startAt.toFixed(2)),
-          duration: dur,
-          sourceOffset: 0,
-          sourceDuration: asset.duration,
-          speed: 1,
-          volume: 100,
-          fadeIn: asset.kind === 'audio' ? 0.2 : 0,
-          fadeOut: asset.kind === 'audio' ? 0.35 : 0,
-          muted: false,
-          transform:
-            resolvedType === 'overlay'
-              ? { ...createDefaultTransform(), scale: 0.72, x: 0.25, y: 0.2 }
-              : createDefaultTransform(),
-          color: createDefaultColor(),
-          chromaKey: createDefaultChromaKey(),
-          inAnimation: resolvedType === 'overlay' ? 'fade' : 'none',
-          outAnimation: resolvedType === 'overlay' ? 'fade' : 'none',
-          inAnimDuration: 0.35,
-          outAnimDuration: 0.35,
-          transitionIn: { type: 'none', duration: 0.6 },
-        });
+          const dur = Math.max(MIN_CLIP_DUR, Number(asset.duration.toFixed(2)));
+          const id = uid('clip');
+          createdIds.push(id);
+          newClips.push({
+            id,
+            trackId: destTrack.id,
+            assetId: asset.id,
+            kind: asset.kind,
+            name: asset.name,
+            startTime: Number(startAt.toFixed(2)),
+            duration: dur,
+            sourceOffset: 0,
+            sourceDuration: asset.duration,
+            speed: 1,
+            volume: 100,
+            fadeIn: asset.kind === 'audio' ? 0.2 : 0,
+            fadeOut: asset.kind === 'audio' ? 0.35 : 0,
+            muted: false,
+            transform:
+              destTrack.type === 'overlay'
+                ? { ...createDefaultTransform(), scale: 0.72, x: 0.25, y: 0.2 }
+                : createDefaultTransform(),
+            color: createDefaultColor(),
+            chromaKey: createDefaultChromaKey(),
+            inAnimation: destTrack.type === 'overlay' ? 'fade' : 'none',
+            outAnimation: destTrack.type === 'overlay' ? 'fade' : 'none',
+            inAnimDuration: 0.35,
+            outAnimDuration: 0.35,
+            transitionIn: { type: 'none', duration: 0.6 },
+          });
 
-        if (resolvedType === 'video') mainCursor += dur;
-        else if (resolvedType === 'overlay') overlayCursor += dur;
-        else audioCursor += dur;
-      }
+          if (destTrack.type === 'video') mainCursor += dur;
+          else if (destTrack.type === 'overlay') overlayCursor += dur;
+          else audioCursor += dur;
+        }
 
-      if (newClips.length > 0) {
-        commitProjectChange((prev) => ({ ...prev, clips: [...prev.clips, ...newClips] }));
-        setSelectedClipId(newClips[newClips.length - 1].id);
+        if (newClips.length === 0) return prev;
+        return packMainTrack({ ...prev, clips: [...prev.clips, ...newClips] });
+      });
+
+      if (createdIds.length > 0) {
+        setSelectedClipId(createdIds[createdIds.length - 1]);
       }
     },
     [playheadTime, commitProjectChange]
@@ -953,6 +972,101 @@ export default function App() {
       );
     },
     [commitProjectChange]
+  );
+
+  const handleReplaceClipWithAsset = useCallback(
+    (clipId: string, newAsset: MediaAsset) => {
+      const target = projectRef.current.clips.find((c) => c.id === clipId);
+      if (!target) return;
+
+      if (target.kind === 'audio' && newAsset.kind !== 'audio') {
+        setAiStatusMessage({
+          type: 'error',
+          text: 'Audio clips can only be replaced with an audio file.',
+        });
+        return;
+      }
+      if (target.kind !== 'audio' && newAsset.kind === 'audio') {
+        setAiStatusMessage({
+          type: 'error',
+          text: 'Video or image clips can only be replaced with a video, photo, or color plate.',
+        });
+        return;
+      }
+
+      // Evict stale cached decoder/frame surfaces for this clip ID so the replacement renders immediately
+      const oldVid = mediaCache.clipVideos?.get(clipId);
+      if (oldVid) {
+        try {
+          oldVid.pause();
+          oldVid.parentNode?.removeChild(oldVid);
+        } catch {
+          // ignore
+        }
+        mediaCache.clipVideos?.delete(clipId);
+      }
+      mediaCache.lastVideoFrames?.delete(clipId);
+      mediaCache.wakingVideoClips?.delete(clipId);
+
+      handleUpdateClip(clipId, (c) => {
+        const spd = Math.max(0.25, c.speed || 1);
+        const maxNewDur =
+          newAsset.kind === 'video' || newAsset.kind === 'audio'
+            ? Math.max(MIN_CLIP_DUR, Number((newAsset.duration / spd).toFixed(2)))
+            : c.duration;
+        const nextDur =
+          newAsset.kind === 'image' || newAsset.kind === 'color'
+            ? c.duration
+            : Math.min(c.duration, maxNewDur);
+
+        return {
+          ...c,
+          assetId: newAsset.id,
+          kind: newAsset.kind,
+          name: newAsset.name,
+          sourceOffset: 0,
+          sourceDuration: newAsset.duration,
+          duration: Math.max(MIN_CLIP_DUR, nextDur),
+          aiMask: undefined,
+        };
+      });
+
+      setAiStatusMessage({
+        type: 'info',
+        text: `Replaced clip media with "${newAsset.name}".`,
+      });
+    },
+    [mediaCache, handleUpdateClip]
+  );
+
+  const handleReplaceClipFromFiles = useCallback(
+    async (clipId: string, files: FileList | File[]) => {
+      const picked = Array.from(files);
+      if (picked.length === 0) return;
+      const target = projectRef.current.clips.find((c) => c.id === clipId);
+      if (!target) return;
+
+      try {
+        const { asset, blob } = await loadLocalMediaFile(picked[0]);
+        void saveMediaBlobToDB({
+          id: asset.id,
+          name: picked[0].name,
+          type: picked[0].type,
+          blob,
+        }).catch(() => {});
+        setAssets((prev) => [asset, ...prev]);
+        handleReplaceClipWithAsset(clipId, asset);
+      } catch (err) {
+        setAiStatusMessage({
+          type: 'error',
+          text:
+            err instanceof Error
+              ? err.message
+              : `Could not load replacement file ${picked[0].name}.`,
+        });
+      }
+    },
+    [handleReplaceClipWithAsset]
   );
 
   const handleReorderMainClip = useCallback(
@@ -1462,12 +1576,12 @@ export default function App() {
           try {
             const { asset, blob } = await loadLocalMediaFile(file);
             imported.push(asset);
-            await saveMediaBlobToDB({
+            void saveMediaBlobToDB({
               id: asset.id,
               name: file.name,
               type: file.type,
               blob,
-            });
+            }).catch(() => {});
 
             if (asset.kind === 'audio' && audioTrack) {
               blank.clips.push({
@@ -1531,13 +1645,14 @@ export default function App() {
         }
       }
 
-      await saveProjectToDB(blank).catch(() => {});
-      lastSavedStampRef.current = blank.updatedAt;
-      const list = await listProjectsFromDB().catch(() => [blank]);
+      const packedBlank = packMainTrack(blank);
+      await saveProjectToDB(packedBlank).catch(() => {});
+      lastSavedStampRef.current = packedBlank.updatedAt;
+      const list = await listProjectsFromDB().catch(() => [packedBlank]);
       setSavedProjects(list);
-      setProject(blank);
+      setProject(packedBlank);
       setPlayheadTime(0);
-      setSelectedClipId(blank.clips[0]?.id || null);
+      setSelectedClipId(packedBlank.clips[0]?.id || null);
       setUndoStack([]);
       setRedoStack([]);
       setActiveView('editor');
@@ -1742,8 +1857,17 @@ export default function App() {
   const openQuickImport = (target: 'auto' | 'video' | 'overlay' | 'audio') => {
     quickImportTargetRef.current = target;
     if (quickImportRef.current) {
-      quickImportRef.current.accept =
-        target === 'audio' ? 'audio/*' : target === 'video' || target === 'overlay' ? 'video/*,image/*' : 'video/*,image/*,audio/*';
+      const acceptVal =
+        target === 'audio'
+          ? AUDIO_MEDIA_FILE_INPUT_ACCEPT
+          : target === 'video' || target === 'overlay'
+            ? VISUAL_MEDIA_FILE_INPUT_ACCEPT
+            : MEDIA_FILE_INPUT_ACCEPT;
+      if (acceptVal) {
+        quickImportRef.current.accept = acceptVal;
+      } else {
+        quickImportRef.current.removeAttribute('accept');
+      }
       quickImportRef.current.click();
     }
   };
@@ -1755,12 +1879,13 @@ export default function App() {
         ref={quickImportRef}
         type="file"
         multiple
-        accept="video/*,image/*,audio/*"
+        accept={MEDIA_FILE_INPUT_ACCEPT}
         className="hidden"
         onChange={(e) => {
-          if (e.target.files && e.target.files.length > 0) {
-            void handleDirectImportToTimeline(e.target.files, quickImportTargetRef.current);
-            e.target.value = '';
+          const picked = e.target.files ? Array.from(e.target.files) : [];
+          e.target.value = '';
+          if (picked.length > 0) {
+            void handleDirectImportToTimeline(picked, quickImportTargetRef.current);
           }
         }}
       />
@@ -1986,6 +2111,9 @@ export default function App() {
         sidebarCollapsed={trackSidebarCollapsed}
         onToggleSidebar={toggleTrackSidebar}
         onDirectImportFiles={(files, target) => void handleDirectImportToTimeline(files, target)}
+        onReplaceSelectedFromFiles={(clipId, files) =>
+          void handleReplaceClipFromFiles(clipId, files)
+        }
         onQuickAddText={handleAddBlankText}
         onQuickAddEffect={() => handleAddEffectLayerClip('blur', true)}
         onChangeZoom={setZoomPxPerSec}
@@ -2110,12 +2238,17 @@ export default function App() {
                 isPickingTrackTarget={Boolean(pickingTrackClipId)}
                 customFonts={customFonts}
                 customTextFormats={customTextFormats}
+                assets={assets}
                 autoFocusTextToken={autoFocusTextToken}
                 onSeek={handleSeek}
                 onImportFonts={handleImportFonts}
                 onDeleteCustomFont={(id) => void handleDeleteCustomFont(id)}
                 onSaveCustomTextFormat={(name, style) => void handleSaveCustomTextFormat(name, style)}
                 onDeleteCustomTextFormat={(id) => void handleDeleteCustomTextFormat(id)}
+                onReplaceClipFromFiles={(clipId, files) =>
+                  void handleReplaceClipFromFiles(clipId, files)
+                }
+                onReplaceClipWithAsset={handleReplaceClipWithAsset}
                 onUpdateProject={(patch) => commitProjectChange((p) => ({ ...p, ...patch }))}
                 onUpdateClip={handleUpdateClip}
                 onSplitClip={(id) => handleSplitClip(id)}
@@ -2190,12 +2323,17 @@ export default function App() {
               isPickingTrackTarget={Boolean(pickingTrackClipId)}
               customFonts={customFonts}
               customTextFormats={customTextFormats}
+              assets={assets}
               autoFocusTextToken={autoFocusTextToken}
               onSeek={handleSeek}
               onImportFonts={handleImportFonts}
               onDeleteCustomFont={(id) => void handleDeleteCustomFont(id)}
               onSaveCustomTextFormat={(name, style) => void handleSaveCustomTextFormat(name, style)}
               onDeleteCustomTextFormat={(id) => void handleDeleteCustomTextFormat(id)}
+              onReplaceClipFromFiles={(clipId, files) =>
+                void handleReplaceClipFromFiles(clipId, files)
+              }
+              onReplaceClipWithAsset={handleReplaceClipWithAsset}
               onUpdateProject={(patch) => commitProjectChange((p) => ({ ...p, ...patch }))}
               onUpdateClip={handleUpdateClip}
               onSplitClip={(id) => handleSplitClip(id)}

@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { AspectRatio, MediaFitMode } from '../types/studio';
 import { ASPECT_RATIO_DIMENSIONS } from '../utils/defaults';
+import { MEDIA_FILE_INPUT_ACCEPT } from '../utils/mediaLoader';
 
 export interface NewProjectConfig {
   name: string;
@@ -17,7 +18,7 @@ export interface NewProjectConfig {
   fps: number;
   backgroundColor: string;
   mediaFitMode: MediaFitMode;
-  initialFiles?: FileList;
+  initialFiles?: FileList | File[];
 }
 
 interface NewProjectModalProps {
@@ -79,7 +80,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
 
   const dims = ASPECT_RATIO_DIMENSIONS[aspectRatio];
 
-  const handleSubmit = (files?: FileList) => {
+  const handleSubmit = (files?: FileList | File[]) => {
     onCreate({
       name: name.trim() || defaultName,
       aspectRatio,
@@ -120,12 +121,13 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
           ref={fileInputRef}
           type="file"
           multiple
-          accept="video/*,image/*,audio/*"
+          accept={MEDIA_FILE_INPUT_ACCEPT}
           className="hidden"
           onChange={(e) => {
-            if (e.target.files && e.target.files.length > 0) {
-              handleSubmit(e.target.files);
-              e.target.value = '';
+            const picked = e.target.files ? Array.from(e.target.files) : [];
+            e.target.value = '';
+            if (picked.length > 0) {
+              handleSubmit(picked);
             }
           }}
         />

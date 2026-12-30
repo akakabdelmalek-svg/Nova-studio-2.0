@@ -44,6 +44,7 @@ import {
   formatTimecode,
 } from '../utils/defaults';
 import { FONT_FILE_INPUT_ACCEPT, buildCanvasFontCss } from '../utils/fonts';
+import { MEDIA_FILE_INPUT_ACCEPT } from '../utils/mediaLoader';
 import { EffectPreviewCanvas, TransitionPreviewCanvas } from './EffectTransitionPreview';
 
 export type DrawerTab =
@@ -62,7 +63,7 @@ interface MediaDrawerProps {
   activeFilterId: FilterPresetId;
   activeTransitionType: TransitionType;
   activeEffectTypes: VideoEffectType[];
-  onImportFiles: (files: FileList) => void;
+  onImportFiles: (files: FileList | File[]) => void;
   onImportRecordedAudio: (blob: Blob, name: string) => void;
   onAddMediaClip: (asset: MediaAsset, targetTrackType?: 'video' | 'overlay' | 'audio') => void;
   onAddTextClip: (preset: { label: string; style: TextStyle; x?: number; y?: number }) => void;
@@ -245,7 +246,7 @@ export const MediaDrawer: React.FC<MediaDrawerProps> = ({
     e.preventDefault();
     setIsDragOver(false);
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      onImportFiles(e.dataTransfer.files);
+      onImportFiles(Array.from(e.dataTransfer.files));
     }
   };
 
@@ -353,12 +354,13 @@ export const MediaDrawer: React.FC<MediaDrawerProps> = ({
         ref={fileInputRef}
         type="file"
         multiple
-        accept="video/*,image/*,audio/*"
+        accept={MEDIA_FILE_INPUT_ACCEPT}
         className="hidden"
         onChange={(e) => {
-          if (e.target.files && e.target.files.length > 0) {
-            onImportFiles(e.target.files);
-            e.target.value = '';
+          const picked = e.target.files ? Array.from(e.target.files) : [];
+          e.target.value = '';
+          if (picked.length > 0) {
+            onImportFiles(picked);
           }
         }}
       />
@@ -409,7 +411,10 @@ export const MediaDrawer: React.FC<MediaDrawerProps> = ({
                     }}
                     className="group relative rounded-md overflow-hidden bg-[#181C26] border border-white/8 hover:border-amber-500/60 transition-colors"
                   >
-                    <div className="aspect-video bg-[#0B0D11] relative overflow-hidden">
+                    <div
+                      onClick={() => onAddMediaClip(asset, 'video')}
+                      className="aspect-video bg-[#0B0D11] relative overflow-hidden cursor-pointer"
+                    >
                       {asset.kind === 'color' ? (
                         <div className="w-full h-full" style={{ backgroundColor: asset.color }} />
                       ) : asset.thumbnailUrl ? (
@@ -432,7 +437,10 @@ export const MediaDrawer: React.FC<MediaDrawerProps> = ({
                       <div className="absolute inset-0 bg-black/45 lg:bg-black/55 opacity-100 lg:opacity-0 lg:group-hover:opacity-100 transition-opacity flex items-center justify-center gap-1.5 p-1">
                         <button
                           type="button"
-                          onClick={() => onAddMediaClip(asset, 'video')}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onAddMediaClip(asset, 'video');
+                          }}
                           title="Add to Main Video Track"
                           className="px-2 py-1 text-[11px] font-semibold bg-amber-500 text-[#0B0D11] rounded hover:bg-amber-400 cursor-pointer whitespace-nowrap"
                         >
@@ -440,7 +448,10 @@ export const MediaDrawer: React.FC<MediaDrawerProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={() => onAddMediaClip(asset, 'overlay')}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onAddMediaClip(asset, 'overlay');
+                          }}
                           title="Add as Picture-in-Picture Overlay"
                           className="px-2 py-1 text-[11px] font-medium bg-[#1E2330] text-white border border-white/15 rounded hover:bg-[#293042] cursor-pointer whitespace-nowrap"
                         >
