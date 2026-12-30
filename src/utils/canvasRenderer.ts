@@ -10,6 +10,7 @@ import {
   MediaFitMode,
   MotionTrackSettings,
   OverallAnimationPreset,
+  PipFitMode,
   ProjectState,
   TimelineClip,
   TransitionType,
@@ -2038,11 +2039,18 @@ function computeFittedScale(
   mediaW: number,
   mediaH: number,
   isMainTrack: boolean,
-  mediaFitMode: MediaFitMode = 'fill'
+  mediaFitMode: MediaFitMode = 'fill',
+  pipFitMode: PipFitMode = 'pip'
 ): number {
   const mw = Math.max(1, mediaW);
   const mh = Math.max(1, mediaH);
   if (!isMainTrack) {
+    if (pipFitMode === 'fill') {
+      return Math.max(canvasW / mw, canvasH / mh);
+    }
+    if (pipFitMode === 'fit') {
+      return Math.min(canvasW / mw, canvasH / mh);
+    }
     return Math.min((canvasW * 0.48) / mw, (canvasH * 0.48) / mh);
   }
   if (mediaFitMode === 'fit') {
@@ -2096,19 +2104,43 @@ export function measureClipLocalBounds(
     }
     const img = getOrCreateImage(cache, asset);
     if (img) {
-      const targetScale = computeFittedScale(width, height, img.naturalWidth, img.naturalHeight, isMainTrack, mediaFitMode);
+      const targetScale = computeFittedScale(
+        width,
+        height,
+        img.naturalWidth,
+        img.naturalHeight,
+        isMainTrack,
+        mediaFitMode,
+        clip.pipFitMode || 'pip'
+      );
       return { w: img.naturalWidth * targetScale, h: img.naturalHeight * targetScale };
     }
   }
   if (clip.kind === 'video' && asset) {
     const vid = getVideoForClip(cache, clip.id, asset);
     if (vid && vid.readyState >= 2 && vid.videoWidth > 0) {
-      const targetScale = computeFittedScale(width, height, vid.videoWidth, vid.videoHeight, isMainTrack, mediaFitMode);
+      const targetScale = computeFittedScale(
+        width,
+        height,
+        vid.videoWidth,
+        vid.videoHeight,
+        isMainTrack,
+        mediaFitMode,
+        clip.pipFitMode || 'pip'
+      );
       return { w: vid.videoWidth * targetScale, h: vid.videoHeight * targetScale };
     }
     const cachedFrame = cache.lastVideoFrames?.get(clip.id);
     if (cachedFrame && cachedFrame.width > 0 && cachedFrame.height > 0) {
-      const targetScale = computeFittedScale(width, height, cachedFrame.width, cachedFrame.height, isMainTrack, mediaFitMode);
+      const targetScale = computeFittedScale(
+        width,
+        height,
+        cachedFrame.width,
+        cachedFrame.height,
+        isMainTrack,
+        mediaFitMode,
+        clip.pipFitMode || 'pip'
+      );
       return { w: cachedFrame.width * targetScale, h: cachedFrame.height * targetScale };
     }
   }
@@ -2478,7 +2510,15 @@ function drawVisualClip(
     } else {
       const img = getOrCreateImage(cache, asset);
       if (img) {
-        const targetScale = computeFittedScale(width, height, img.naturalWidth, img.naturalHeight, isMainTrack, mediaFitMode);
+        const targetScale = computeFittedScale(
+          width,
+          height,
+          img.naturalWidth,
+          img.naturalHeight,
+          isMainTrack,
+          mediaFitMode,
+          clip.pipFitMode || 'pip'
+        );
         const dw = img.naturalWidth * targetScale;
         const dh = img.naturalHeight * targetScale;
         let drawable: HTMLImageElement | HTMLCanvasElement = img;
@@ -2532,7 +2572,15 @@ function drawVisualClip(
     }
 
     if (sourceEl && srcW > 0 && srcH > 0) {
-      const targetScale = computeFittedScale(width, height, srcW, srcH, isMainTrack, mediaFitMode);
+      const targetScale = computeFittedScale(
+        width,
+        height,
+        srcW,
+        srcH,
+        isMainTrack,
+        mediaFitMode,
+        clip.pipFitMode || 'pip'
+      );
       const dw = srcW * targetScale;
       const dh = srcH * targetScale;
       let drawable: HTMLVideoElement | HTMLCanvasElement = sourceEl;

@@ -36,6 +36,7 @@ import {
   KeyframeEasing,
   MediaFitMode,
   OverallAnimationPreset,
+  PipFitMode,
   ProjectState,
   TextStyle,
   TimelineClip,
@@ -710,6 +711,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     onClick={() =>
                       onUpdateClip(selectedClip.id, (c) => ({
                         ...c,
+                        pipFitMode: 'pip',
                         transform: createDefaultTransform(),
                         keyframes: [],
                       }))
@@ -720,6 +722,91 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     Reset
                   </button>
                 </div>
+
+                {!isMainTrackClip && isMediaVisual && (
+                  <div className="p-2.5 rounded-md bg-[#0E1117] border border-white/8 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-medium text-slate-300">
+                        PIP Background Size
+                      </span>
+                      <span className="text-[10px] text-slate-400">
+                        {(selectedClip.pipFitMode || 'pip') === 'fill'
+                          ? 'Covers full frame'
+                          : (selectedClip.pipFitMode || 'pip') === 'fit'
+                            ? 'Fits inside frame'
+                            : 'Floating overlay'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {([
+                        { id: 'pip', label: 'PIP' },
+                        { id: 'fit', label: 'Fit' },
+                        { id: 'fill', label: 'Fill' },
+                      ] as Array<{ id: PipFitMode; label: string }>).map((m) => {
+                        const active = (selectedClip.pipFitMode || 'pip') === m.id;
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() =>
+                              onUpdateClip(selectedClip.id, (c) => {
+                                const base = {
+                                  ...c,
+                                  pipFitMode: m.id,
+                                  transform: {
+                                    ...c.transform,
+                                    x: 0,
+                                    y: 0,
+                                    scale: 1,
+                                    scaleX: 1,
+                                    scaleY: 1,
+                                    rotation: 0,
+                                    pivotX: 0,
+                                    pivotY: 0,
+                                  },
+                                };
+                                if (!c.keyframes || c.keyframes.length === 0) {
+                                  return base;
+                                }
+                                const list = [...c.keyframes];
+                                const curEval = evaluateClipTransform(c, localTime);
+                                const idx = list.findIndex((k) => Math.abs(k.time - localTime) <= 0.08);
+                                const kfVals = {
+                                  x: 0,
+                                  y: 0,
+                                  scale: 1,
+                                  rotation: 0,
+                                  opacity: curEval.opacity,
+                                  pivotX: 0,
+                                  pivotY: 0,
+                                };
+                                if (idx >= 0) {
+                                  list[idx] = { ...list[idx], ...kfVals };
+                                } else {
+                                  list.push({
+                                    id: uid('kf'),
+                                    time: localTime,
+                                    ...kfVals,
+                                    easing: defaultEasing,
+                                  });
+                                  list.sort((a, b) => a.time - b.time);
+                                }
+                                return { ...base, keyframes: list };
+                              })
+                            }
+                            className={`py-1.5 rounded text-xs font-medium cursor-pointer border transition-colors ${
+                              active
+                                ? 'bg-amber-500/15 text-amber-400 border-amber-500/50 font-semibold'
+                                : 'bg-[#161A23] text-slate-300 border-white/8 hover:border-white/20'
+                            }`}
+                          >
+                            {m.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 <SliderRow
                   label="Scale"

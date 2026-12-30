@@ -2,6 +2,8 @@ export type AspectRatio = '16:9' | '9:16' | '1:1' | '4:5' | '21:9' | '4:3';
 
 export type MediaFitMode = 'fill' | 'fit' | 'original';
 
+export type PipFitMode = 'pip' | 'fill' | 'fit';
+
 export type TrackType = 'video' | 'overlay' | 'effect' | 'text' | 'audio';
 
 export type TransitionType = string;
@@ -332,6 +334,7 @@ export interface TimelineClip {
   fadeIn: number;
   fadeOut: number;
   muted: boolean;
+  pipFitMode?: PipFitMode;
   transform: ClipTransform;
   keyframes?: TransformKeyframe[];
   color: ClipColor;
