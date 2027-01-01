@@ -16,6 +16,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { MediaAsset, ProjectState, TimelineClip } from '../types/studio';
+import { audioEngine } from '../utils/audioEngine';
 import {
   MediaElementCache,
   ensureClipVideo,
@@ -238,6 +239,9 @@ export const ProgramMonitor: React.FC<ProgramMonitorProps> = ({
 
   const attachedVideosRef = useRef<WeakSet<HTMLVideoElement>>(new WeakSet());
   const wokenVideosRef = useRef<WeakMap<HTMLVideoElement, string>>(new WeakMap());
+  const lastSeekAtRef = useRef<WeakMap<HTMLVideoElement, number>>(new WeakMap());
+  const pendingPlayRef = useRef<WeakSet<HTMLVideoElement>>(new WeakSet());
+  const autoplayMutedRef = useRef<WeakSet<HTMLVideoElement>>(new WeakSet());
   const clipVideoMetaRef = useRef<Map<HTMLVideoElement, { clipId: string }>>(new Map());
   const videoSinkRef = useRef<HTMLDivElement>(null);
   const redrawRafRef = useRef<number | null>(null);
@@ -494,37 +498,83 @@ export const ProgramMonitor: React.FC<ProgramMonitorProps> = ({
 
       if (isActive) {
         const targetTime = clip.sourceOffset + (playheadTime - clip.startTime) * clip.speed;
-        vid.playbackRate = Math.max(0.25, Math.min(4, clip.speed));
-        const shouldMute = masterMuted || clip.muted || Boolean(track?.muted);
-        vid.muted = shouldMute;
-        vid.volume = Math.max(0, Math.min(1, (clip.volume / 100) * masterVolume));
+        const targetRate = Math.max(0.25, Math.min(4, clip.speed));
+        if (Math.abs(vid.playbackRate - targetRate) > 0.001) {
+          vid.playbackRate = targetRate;
+        }
+        const hasWebAudio = Boolean(audioEngine.getVideoAudioBuffer(clip.assetId));
+        const shouldMute =
+          hasWebAudio ||
+          masterMuted ||
+          clip.muted ||
+          Boolean(track?.muted) ||
+          autoplayMutedRef.current.has(vid);
+        if (vid.muted !== shouldMute) {
+          vid.muted = shouldMute;
+        }
+        const targetVol = Math.max(0, Math.min(1, (clip.volume / 100) * masterVolume));
+        if (!shouldMute && Math.abs(vid.volume - targetVol) > 0.01) {
+          vid.volume = targetVol;
+        }
 
         const clampedTarget = hasValidDur
           ? Math.max(0, Math.min(targetTime, Math.max(0, vid.duration - 0.05)))
           : Math.max(0, targetTime);
 
         const vidSrc = vid.getAttribute('src') || '';
+        const nowMs = performance.now();
+        const lastSeekMs = lastSeekAtRef.current.get(vid) ?? 0;
+
         if (isPlaying) {
           if (vidSrc) wokenVideosRef.current.set(vid, vidSrc);
           mediaCache.wakingVideoClips?.delete(clip.id);
+
+          const atMediaEnd = hasValidDur && clampedTarget >= vid.duration - 0.06;
           if (vid.paused) {
-            if (hasValidDur && Math.abs(vid.currentTime - clampedTarget) > 0.2) {
+            if (!atMediaEnd && !pendingPlayRef.current.has(vid)) {
+              if (
+                hasValidDur &&
+                !vid.seeking &&
+                Math.abs(vid.currentTime - clampedTarget) > 0.16 &&
+                nowMs - lastSeekMs > 250
+              ) {
+                lastSeekAtRef.current.set(vid, nowMs);
+                vid.currentTime = clampedTarget;
+              }
+              pendingPlayRef.current.add(vid);
+              void vid
+                .play()
+                .catch(() => {
+                  if (!vid.muted) {
+                    autoplayMutedRef.current.add(vid);
+                    vid.muted = true;
+                    return vid.play().catch(() => {});
+                  }
+                })
+                .finally(() => {
+                  pendingPlayRef.current.delete(vid);
+                });
+            }
+          } else {
+            const driftThreshold = hasWebAudio ? 0.45 : 0.72;
+            if (
+              hasValidDur &&
+              !vid.seeking &&
+              !atMediaEnd &&
+              Math.abs(vid.currentTime - clampedTarget) > driftThreshold &&
+              nowMs - lastSeekMs > 900
+            ) {
+              lastSeekAtRef.current.set(vid, nowMs);
               vid.currentTime = clampedTarget;
             }
-            void vid.play().catch(() => {
-              if (!vid.muted) {
-                vid.muted = true;
-                void vid.play().catch(() => {});
-              }
-            });
-          } else if (hasValidDur && Math.abs(vid.currentTime - clampedTarget) > 0.35) {
-            vid.currentTime = clampedTarget;
           }
         } else {
+          autoplayMutedRef.current.delete(vid);
           if (!vid.paused && !mediaCache.wakingVideoClips?.has(clip.id)) {
             vid.pause();
           }
-          if (hasValidDur && Math.abs(vid.currentTime - clampedTarget) > 0.04) {
+          if (hasValidDur && !vid.seeking && Math.abs(vid.currentTime - clampedTarget) > 0.04) {
+            lastSeekAtRef.current.set(vid, nowMs);
             vid.currentTime = clampedTarget;
           }
           if (vidSrc && wokenVideosRef.current.get(vid) !== vidSrc && vid.readyState >= 2) {
@@ -542,6 +592,7 @@ export const ProgramMonitor: React.FC<ProgramMonitorProps> = ({
         // Pre-cue upcoming video PIPs near the playhead so entry has zero buffering gap
         if (
           hasValidDur &&
+          !vid.seeking &&
           playheadTime < clip.startTime &&
           clip.startTime - playheadTime <= 1.5
         ) {

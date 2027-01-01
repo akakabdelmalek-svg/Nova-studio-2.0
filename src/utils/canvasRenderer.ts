@@ -16,8 +16,9 @@ import {
   TransitionType,
   VideoEffectType,
 } from '../types/studio';
+import type * as opentype from 'opentype.js';
 import { EFFECT_SPEC_MAP, EffectSpec } from './effectsCatalog';
-import { buildCanvasFontCss } from './fonts';
+import { buildCanvasFontCss, getFallbackOpentypeFont } from './fonts';
 import { TRANSITION_SPEC_MAP, TransitionSpec } from './transitionsCatalog';
 
 export interface MediaElementCache {
@@ -2006,6 +2007,57 @@ export function evaluateClipTransform(clip: TimelineClip, localTime: number): Ev
   };
 }
 
+function measureOpentypeLineWidth(
+  otFont: opentype.Font,
+  line: string,
+  fontSize: number,
+  letterSpacingPx: number
+): number {
+  if (!line) return 0;
+  const scale = fontSize / Math.max(1, otFont.unitsPerEm || 1000);
+  const glyphs = otFont.stringToGlyphs(line);
+  let width = 0;
+  for (let i = 0; i < glyphs.length; i++) {
+    const g = glyphs[i];
+    width += (g.advanceWidth || 0) * scale;
+    if (i < glyphs.length - 1) {
+      width += otFont.getKerningValue(g, glyphs[i + 1]) * scale + letterSpacingPx;
+    }
+  }
+  return Math.max(0, width);
+}
+
+function traceOpentypeLineToCtx(
+  ctx: CanvasRenderingContext2D,
+  otFont: opentype.Font,
+  line: string,
+  startX: number,
+  baselineY: number,
+  fontSize: number,
+  letterSpacingPx: number
+): void {
+  if (!line) return;
+  const scale = fontSize / Math.max(1, otFont.unitsPerEm || 1000);
+  const glyphs = otFont.stringToGlyphs(line);
+  let cursorX = startX;
+  ctx.beginPath();
+  for (let i = 0; i < glyphs.length; i++) {
+    const g = glyphs[i];
+    const path = g.getPath(cursorX, baselineY, fontSize, undefined, otFont);
+    for (const cmd of path.commands) {
+      if (cmd.type === 'M') ctx.moveTo(cmd.x, cmd.y);
+      else if (cmd.type === 'L') ctx.lineTo(cmd.x, cmd.y);
+      else if (cmd.type === 'C') ctx.bezierCurveTo(cmd.x1, cmd.y1, cmd.x2, cmd.y2, cmd.x, cmd.y);
+      else if (cmd.type === 'Q') ctx.quadraticCurveTo(cmd.x1, cmd.y1, cmd.x, cmd.y);
+      else if (cmd.type === 'Z') ctx.closePath();
+    }
+    cursorX += (g.advanceWidth || 0) * scale;
+    if (i < glyphs.length - 1) {
+      cursorX += otFont.getKerningValue(g, glyphs[i + 1]) * scale + letterSpacingPx;
+    }
+  }
+}
+
 function measureTextLocalBounds(
   ctx: CanvasRenderingContext2D,
   clip: TimelineClip,
@@ -2014,19 +2066,29 @@ function measureTextLocalBounds(
   const t = clip.text!;
   const scaleFactor = width / 1280;
   const fontSize = Math.max(12, Math.round(t.fontSize * scaleFactor));
-  ctx.save();
-  ctx.font = `${t.fontWeight} ${fontSize}px ${buildCanvasFontCss(t.fontFamily)}`;
-  if ('letterSpacing' in ctx) {
-    (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = `${(t.letterSpacing * scaleFactor).toFixed(2)}px`;
-  }
   const lines = (t.content || '').split('\n');
   const lineHeight = fontSize * 1.24;
+  const otFont = getFallbackOpentypeFont(t.fontFamily);
   let maxW = 0;
-  for (const line of lines) {
-    const m = ctx.measureText(line || ' ');
-    if (m.width > maxW) maxW = m.width;
+
+  if (otFont) {
+    const lsPx = t.letterSpacing * scaleFactor;
+    for (const line of lines) {
+      const w = measureOpentypeLineWidth(otFont, line || ' ', fontSize, lsPx);
+      if (w > maxW) maxW = w;
+    }
+  } else {
+    ctx.save();
+    ctx.font = `${t.fontWeight} ${fontSize}px ${buildCanvasFontCss(t.fontFamily)}`;
+    if ('letterSpacing' in ctx) {
+      (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = `${(t.letterSpacing * scaleFactor).toFixed(2)}px`;
+    }
+    for (const line of lines) {
+      const m = ctx.measureText(line || ' ');
+      if (m.width > maxW) maxW = m.width;
+    }
+    ctx.restore();
   }
-  ctx.restore();
   return {
     w: Math.max(80 * scaleFactor, maxW + fontSize * 0.9),
     h: Math.max(36 * scaleFactor, lines.length * lineHeight + fontSize * 0.5),
@@ -2643,12 +2705,17 @@ function drawText(
   const t = clip.text!;
   const scaleFactor = width / 1280;
   const fontSize = Math.max(12, Math.round(t.fontSize * scaleFactor));
-  ctx.font = `${t.fontWeight} ${fontSize}px ${buildCanvasFontCss(t.fontFamily)}`;
-  if ('letterSpacing' in ctx) {
-    (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = `${((t.letterSpacing + letterSpacingExtra) * scaleFactor).toFixed(2)}px`;
+  const lsPx = (t.letterSpacing + letterSpacingExtra) * scaleFactor;
+  const otFont = getFallbackOpentypeFont(t.fontFamily);
+
+  if (!otFont) {
+    ctx.font = `${t.fontWeight} ${fontSize}px ${buildCanvasFontCss(t.fontFamily)}`;
+    if ('letterSpacing' in ctx) {
+      (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = `${lsPx.toFixed(2)}px`;
+    }
+    ctx.textAlign = t.align;
+    ctx.textBaseline = 'middle';
   }
-  ctx.textAlign = t.align;
-  ctx.textBaseline = 'middle';
 
   let content = t.content || '';
   if (textReveal !== undefined && textReveal < 1) {
@@ -2661,10 +2728,13 @@ function drawText(
   const totalH = lines.length * lineHeight;
 
   let maxW = 0;
-  for (const line of lines) {
-    const m = ctx.measureText(line);
-    if (m.width > maxW) maxW = m.width;
-  }
+  const lineWidths = lines.map((line) => {
+    const w = otFont
+      ? measureOpentypeLineWidth(otFont, line, fontSize, lsPx)
+      : ctx.measureText(line).width;
+    if (w > maxW) maxW = w;
+    return w;
+  });
 
   if (t.bgOpacity > 0 && content.length > 0) {
     const padX = fontSize * 0.55;
@@ -2682,6 +2752,41 @@ function drawText(
     ctx.roundRect(boxX, -boxH / 2, boxW, boxH, Math.max(6, fontSize * 0.18));
     ctx.fill();
     ctx.restore();
+  }
+
+  if (otFont) {
+    const upm = Math.max(1, otFont.unitsPerEm || 1000);
+    const asc = ((otFont.ascender || 800) / upm) * fontSize;
+    const desc = ((otFont.descender || -200) / upm) * fontSize;
+    const baselineOffset = (asc + desc) * 0.5;
+
+    lines.forEach((line, idx) => {
+      const yPos = (idx - (lines.length - 1) / 2) * lineHeight;
+      const lineW = lineWidths[idx] || 0;
+      const lineX = t.align === 'left' ? 0 : t.align === 'right' ? -lineW : -lineW / 2;
+
+      if (t.strokeWidth > 0) {
+        ctx.save();
+        ctx.shadowColor = 'transparent';
+        ctx.shadowBlur = 0;
+        ctx.shadowOffsetY = 0;
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = t.strokeWidth * scaleFactor * 2;
+        ctx.strokeStyle = t.strokeColor;
+        traceOpentypeLineToCtx(ctx, otFont, line, lineX, yPos + baselineOffset, fontSize, lsPx);
+        ctx.stroke();
+        ctx.restore();
+      }
+      ctx.save();
+      ctx.shadowColor = 'rgba(0,0,0,0.45)';
+      ctx.shadowBlur = 10 * scaleFactor;
+      ctx.shadowOffsetY = 2 * scaleFactor;
+      ctx.fillStyle = t.color;
+      traceOpentypeLineToCtx(ctx, otFont, line, lineX, yPos + baselineOffset, fontSize, lsPx);
+      ctx.fill();
+      ctx.restore();
+    });
+    return;
   }
 
   lines.forEach((line, idx) => {

@@ -144,6 +144,8 @@ export default function App() {
   projectRef.current = project;
   const playheadTimeRef = useRef<number>(playheadTime);
   playheadTimeRef.current = playheadTime;
+  const isPlayingRef = useRef<boolean>(isPlaying);
+  isPlayingRef.current = isPlaying;
   const quickImportRef = useRef<HTMLInputElement>(null);
   const quickImportTargetRef = useRef<'auto' | 'video' | 'overlay' | 'audio'>('auto');
 
@@ -429,6 +431,47 @@ export default function App() {
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
   }, [isPlaying, totalDuration, isLooping, project.clips, project.tracks, masterMuted, masterVolume, stopPlayback]);
+
+  // Preload decoded Web Audio tracks for imported video clips so timeline playback is glitch-free
+  useEffect(() => {
+    let active = true;
+    const seenAssets = new Set<string>();
+    for (const clip of project.clips) {
+      if (clip.kind !== 'video' || !clip.assetId || seenAssets.has(clip.assetId)) continue;
+      seenAssets.add(clip.assetId);
+      const asset = assetsMap.get(clip.assetId);
+      if (!asset?.url) continue;
+      if (audioEngine.getVideoAudioBuffer(asset.id)) continue;
+
+      void audioEngine.preloadVideoAudio(asset.id, asset.url, () => {
+        if (!active || !isPlayingRef.current) return;
+        const latest = projectRef.current;
+        audioEngine.startPlaybackAt(
+          playheadTimeRef.current,
+          latest.clips,
+          latest.tracks,
+          masterMuted,
+          masterVolume
+        );
+      });
+    }
+    return () => {
+      active = false;
+    };
+  }, [project.clips, assetsMap, masterMuted, masterVolume]);
+
+  // Keep Web Audio in sync when mute, volume, or structural clip edits happen mid-playback
+  useEffect(() => {
+    if (!isPlayingRef.current) return;
+    if (performance.now() - playStartRef.current.wallMs < 50) return;
+    audioEngine.startPlaybackAt(
+      playheadTimeRef.current,
+      project.clips,
+      project.tracks,
+      masterMuted,
+      masterVolume
+    );
+  }, [project.clips, project.tracks, masterMuted, masterVolume]);
 
   const handleSeek = useCallback(
     (time: number) => {

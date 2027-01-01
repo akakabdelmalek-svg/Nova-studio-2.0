@@ -3,8 +3,10 @@ import { AudioSynthPreset, TimelineClip, Track } from '../types/studio';
 class NovaAudioEngine {
   private ctx: AudioContext | null = null;
   private bufferCache = new Map<string, AudioBuffer>();
+  private videoAudioPromises = new Map<string, Promise<AudioBuffer | null>>();
   private activeSources: Array<{ source: AudioBufferSourceNode; gain: GainNode }> = [];
   private previewSource: { source: AudioBufferSourceNode; assetId: string } | null = null;
+  private playbackSeq = 0;
 
   public getContext(): AudioContext {
     if (!this.ctx) {
@@ -32,6 +34,39 @@ class NovaAudioEngine {
 
   public getBuffer(assetId: string): AudioBuffer | undefined {
     return this.bufferCache.get(assetId);
+  }
+
+  public getVideoAudioBuffer(assetId: string): AudioBuffer | undefined {
+    return this.bufferCache.get(`vid_audio_${assetId}`);
+  }
+
+  public preloadVideoAudio(
+    assetId: string,
+    url: string,
+    onDecoded?: (assetId: string, buf: AudioBuffer) => void
+  ): Promise<AudioBuffer | null> {
+    if (!assetId || !url) return Promise.resolve(null);
+    const cacheKey = `vid_audio_${assetId}`;
+    const cached = this.bufferCache.get(cacheKey);
+    if (cached && Number.isFinite(cached.duration) && cached.duration > 0) {
+      return Promise.resolve(cached);
+    }
+    const inflight = this.videoAudioPromises.get(cacheKey);
+    if (inflight) return inflight;
+
+    const task = this.ensureDecodedBuffer(cacheKey, url, { maxBytes: 120 * 1024 * 1024 })
+      .then((buf) => {
+        if (buf && Number.isFinite(buf.duration) && buf.duration > 0) {
+          onDecoded?.(assetId, buf);
+        }
+        return buf;
+      })
+      .finally(() => {
+        this.videoAudioPromises.delete(cacheKey);
+      });
+
+    this.videoAudioPromises.set(cacheKey, task);
+    return task;
   }
 
   public async ensureDecodedBuffer(
@@ -462,6 +497,7 @@ class NovaAudioEngine {
   }
 
   public stopAll(): void {
+    this.playbackSeq += 1;
     for (const item of this.activeSources) {
       try {
         item.source.stop();
@@ -485,17 +521,53 @@ class NovaAudioEngine {
     this.stopAll();
     if (masterMuted) return;
 
+    const seq = this.playbackSeq;
     const ctx = this.getContext();
+
+    if (ctx.state === 'suspended') {
+      const requestedAt = performance.now();
+      void ctx
+        .resume()
+        .then(() => {
+          if (this.playbackSeq !== seq) return;
+          const elapsedSec = Math.max(0, (performance.now() - requestedAt) / 1000);
+          this.scheduleSourcesAt(
+            ctx,
+            playheadTime + elapsedSec,
+            clips,
+            tracks,
+            masterVolume,
+            destination
+          );
+        })
+        .catch(() => {});
+      return;
+    }
+
+    this.scheduleSourcesAt(ctx, playheadTime, clips, tracks, masterVolume, destination);
+  }
+
+  private scheduleSourcesAt(
+    ctx: AudioContext,
+    playheadTime: number,
+    clips: TimelineClip[],
+    tracks: Track[],
+    masterVolume: number,
+    destination?: AudioNode
+  ): void {
     const targetNode = destination || ctx.destination;
     const now = ctx.currentTime;
 
     for (const clip of clips) {
-      if (clip.kind !== 'audio' || clip.muted) continue;
+      if ((clip.kind !== 'audio' && clip.kind !== 'video') || clip.muted) continue;
       const track = tracks.find((t) => t.id === clip.trackId);
       if (track?.muted) continue;
       if (!clip.assetId) continue;
 
-      const buffer = this.bufferCache.get(clip.assetId);
+      const buffer =
+        clip.kind === 'video'
+          ? this.bufferCache.get(`vid_audio_${clip.assetId}`)
+          : this.bufferCache.get(clip.assetId);
       if (!buffer || !Number.isFinite(buffer.duration) || buffer.duration <= 0) continue;
 
       const clipStart = Number.isFinite(clip.startTime) ? Math.max(0, clip.startTime) : 0;
@@ -506,13 +578,14 @@ class NovaAudioEngine {
       const speed = Math.max(0.25, Math.min(4, Number.isFinite(clip.speed) ? clip.speed : 1));
       const volPct = Number.isFinite(clip.volume) ? clip.volume : 100;
       const baseVol = Math.max(0, Math.min(2, (volPct / 100) * masterVolume));
+      if (baseVol <= 0.0001) continue;
 
       const delay = Math.max(0, clipStart - playheadTime);
       const startAt = now + delay;
       const elapsedInClip = Math.max(0, playheadTime - clipStart);
       const srcOffset = Number.isFinite(clip.sourceOffset) ? Math.max(0, clip.sourceOffset) : 0;
       const rawOffset = srcOffset + elapsedInClip * speed;
-      const shouldLoop = buffer.duration >= 3.0;
+      const shouldLoop = clip.kind === 'audio' && buffer.duration >= 3.0;
 
       if (!shouldLoop && rawOffset >= buffer.duration) continue;
 
@@ -525,6 +598,7 @@ class NovaAudioEngine {
         ? remainingDuration
         : Math.max(0.01, (buffer.duration - offsetInSource) / speed);
       const playDuration = Math.min(remainingDuration, maxPlayableTimelineDur);
+      if (playDuration <= 0.008) continue;
 
       const source = ctx.createBufferSource();
       source.buffer = buffer;

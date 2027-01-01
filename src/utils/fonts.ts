@@ -1,3 +1,4 @@
+import * as opentype from 'opentype.js';
 import { CustomFontRecord } from '../types/studio';
 import { uid } from './defaults';
 
@@ -228,10 +229,17 @@ const BUILTIN_MAP = new Map<string, FontOption>(
 export const FONT_FILE_INPUT_ACCEPT: string | undefined =
   typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent)
     ? undefined
-    : '.ttf,.otf,.woff,.woff2,.ttc,.TTF,.OTF,.WOFF,.WOFF2,font/ttf,font/otf,font/woff,font/woff2,font/sfnt,application/font-sfnt,application/x-font-ttf,application/x-font-truetype,application/x-font-opentype,application/font-woff,application/font-woff2,application/octet-stream';
+    : '.ttf,.otf,.woff,.woff2,.ttc,.dfont,.TTF,.OTF,.WOFF,.WOFF2,.TTC,font/ttf,font/otf,font/woff,font/woff2,font/sfnt,application/font-sfnt,application/x-font-ttf,application/x-font-truetype,application/x-font-opentype,application/font-woff,application/font-woff2,application/octet-stream';
 
 const loadedCustomFontIds = new Set<string>();
 const customFontBlobUrls = new Map<string, string>();
+const fallbackOpentypeFonts = new Map<string, opentype.Font>();
+const fallbackIdToFamily = new Map<string, string>();
+
+export function getFallbackOpentypeFont(fontFamily: string): opentype.Font | undefined {
+  const clean = (fontFamily || '').replace(/["'\\]/g, '').trim().toLowerCase();
+  return clean ? fallbackOpentypeFonts.get(clean) : undefined;
+}
 
 function toArrayBufferCopy(raw: ArrayBuffer | ArrayBufferView): ArrayBuffer {
   if (raw instanceof ArrayBuffer) {
@@ -260,8 +268,104 @@ function sanitizeCssFamily(family: string): string {
   return family.replace(/["'\\;{}<>]/g, '').trim() || 'Custom Font';
 }
 
+function extractFirstFontFromTtc(buffer: ArrayBuffer): ArrayBuffer | null {
+  try {
+    if (buffer.byteLength < 16) return null;
+    const view = new DataView(buffer);
+    if (view.getUint32(0, false) !== 0x74746366) return null; // 'ttcf'
+    const numFonts = view.getUint32(8, false);
+    if (numFonts < 1) return null;
+    const faceOffset = view.getUint32(12, false);
+    if (faceOffset + 12 > buffer.byteLength) return null;
+
+    const numTables = view.getUint16(faceOffset + 4, false);
+    const dirEnd = faceOffset + 12 + numTables * 16;
+    if (numTables === 0 || dirEnd > buffer.byteLength) return null;
+
+    const headerSize = 12 + numTables * 16;
+    let totalSize = headerSize;
+    const tables: Array<{ tag: number; checkSum: number; offset: number; length: number; paddedLen: number }> = [];
+
+    for (let i = 0; i < numTables; i++) {
+      const recOff = faceOffset + 12 + i * 16;
+      const tag = view.getUint32(recOff, false);
+      const checkSum = view.getUint32(recOff + 4, false);
+      const offset = view.getUint32(recOff + 8, false);
+      const length = view.getUint32(recOff + 12, false);
+      if (offset + length > buffer.byteLength) return null;
+      const paddedLen = (length + 3) & ~3;
+      tables.push({ tag, checkSum, offset, length, paddedLen });
+      totalSize += paddedLen;
+    }
+
+    const out = new ArrayBuffer(totalSize);
+    const outBytes = new Uint8Array(out);
+    const outView = new DataView(out);
+    outBytes.set(new Uint8Array(buffer, faceOffset, 12), 0);
+
+    let cursor = headerSize;
+    for (let i = 0; i < tables.length; i++) {
+      const tbl = tables[i];
+      const recOut = 12 + i * 16;
+      outView.setUint32(recOut, tbl.tag, false);
+      outView.setUint32(recOut + 4, tbl.checkSum, false);
+      outView.setUint32(recOut + 8, cursor, false);
+      outView.setUint32(recOut + 12, tbl.length, false);
+      outBytes.set(new Uint8Array(buffer, tbl.offset, tbl.length), cursor);
+      cursor += tbl.paddedLen;
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function tryParseAndRepairFont(
+  buffer: ArrayBuffer,
+  familyName: string
+): { font: opentype.Font; repairedBuffer: ArrayBuffer | null } | null {
+  try {
+    const font = opentype.parse(buffer, { lowMemory: false });
+    if (!font || (font.numGlyphs <= 0 && !font.unitsPerEm)) {
+      return null;
+    }
+    let repairedBuffer: ArrayBuffer | null = null;
+    try {
+      if (!font.names) {
+        (font as unknown as { names: Record<string, unknown> }).names = {};
+      }
+      if (!font.names.fontFamily || !font.names.fontFamily.en) {
+        font.names.fontFamily = { ...(font.names.fontFamily || {}), en: familyName };
+      }
+      if (!font.names.fontSubfamily || !font.names.fontSubfamily.en) {
+        font.names.fontSubfamily = { ...(font.names.fontSubfamily || {}), en: 'Regular' };
+      }
+      if (!font.unitsPerEm || !Number.isFinite(font.unitsPerEm)) {
+        font.unitsPerEm = 1000;
+      }
+      if (!Number.isFinite(font.ascender) || font.ascender === 0) {
+        font.ascender = Math.round(font.unitsPerEm * 0.8);
+      }
+      if (!Number.isFinite(font.descender)) {
+        font.descender = -Math.round(font.unitsPerEm * 0.2);
+      }
+      repairedBuffer = font.toArrayBuffer();
+    } catch {
+      repairedBuffer = null;
+    }
+    return { font, repairedBuffer };
+  } catch {
+    return null;
+  }
+}
+
 export function unloadCustomFontFace(fontId: string): void {
   loadedCustomFontIds.delete(fontId);
+  const mappedFamily = fallbackIdToFamily.get(fontId);
+  if (mappedFamily) {
+    fallbackOpentypeFonts.delete(mappedFamily);
+    fallbackIdToFamily.delete(fontId);
+  }
   const blobUrl = customFontBlobUrls.get(fontId);
   if (blobUrl) {
     URL.revokeObjectURL(blobUrl);
@@ -274,21 +378,19 @@ export function unloadCustomFontFace(fontId: string): void {
   }
 }
 
-export async function loadCustomFontFace(record: CustomFontRecord): Promise<boolean> {
-  if (typeof window === 'undefined' || typeof FontFace === 'undefined') return false;
-  if (loadedCustomFontIds.has(record.id)) return true;
-
-  const buf = toArrayBufferCopy(record.data as ArrayBuffer | ArrayBufferView);
-  const cleanFamily = sanitizeCssFamily(record.family);
+async function tryLoadNativeFontFace(
+  recordId: string,
+  cleanFamily: string,
+  buf: ArrayBuffer,
+  mime: string,
+  formatHint: string
+): Promise<boolean> {
   const quotedFamily = `"${cleanFamily}"`;
-  const { mime, formatHint } = getFontMimeAndHint(record.format);
-
   const tryFontFace = async (familyArg: string, srcArg: ArrayBuffer | string): Promise<boolean> => {
     try {
       const face = new FontFace(familyArg, srcArg);
       const loaded = await face.load();
       document.fonts.add(loaded);
-      loadedCustomFontIds.add(record.id);
       return true;
     } catch {
       return false;
@@ -300,32 +402,97 @@ export async function loadCustomFontFace(record: CustomFontRecord): Promise<bool
   if (await tryFontFace(quotedFamily, buf.slice(0))) return true;
 
   // 2. Blob URL FontFace load (workaround for WebViews where ArrayBuffer FontFace source fails)
-  let blobUrl = customFontBlobUrls.get(record.id);
-  if (!blobUrl) {
-    blobUrl = URL.createObjectURL(new Blob([buf], { type: mime }));
-    customFontBlobUrls.set(record.id, blobUrl);
+  const existingBlobUrl = customFontBlobUrls.get(recordId);
+  if (existingBlobUrl) {
+    URL.revokeObjectURL(existingBlobUrl);
   }
+  const blobUrl = URL.createObjectURL(new Blob([buf], { type: mime }));
+  customFontBlobUrls.set(recordId, blobUrl);
+
   if (await tryFontFace(cleanFamily, `url("${blobUrl}")`)) return true;
   if (await tryFontFace(quotedFamily, `url("${blobUrl}")`)) return true;
 
   // 3. Injected @font-face CSS rule fallback
   if (typeof document !== 'undefined' && document.head) {
     try {
-      const existingStyle = document.head.querySelector(`style[data-custom-font-id="${record.id}"]`);
-      if (!existingStyle) {
-        const style = document.createElement('style');
-        style.setAttribute('data-custom-font-id', record.id);
-        style.textContent = `@font-face { font-family: "${cleanFamily}"; src: url("${blobUrl}") format("${formatHint}"); font-display: swap; }`;
-        document.head.appendChild(style);
-      }
+      document.head
+        .querySelectorAll(`style[data-custom-font-id="${recordId}"]`)
+        .forEach((el) => el.remove());
+      const style = document.createElement('style');
+      style.setAttribute('data-custom-font-id', recordId);
+      style.textContent = `@font-face { font-family: "${cleanFamily}"; src: url("${blobUrl}") format("${formatHint}"); font-display: swap; }`;
+      document.head.appendChild(style);
       const loadedList = await document.fonts.load(`16px "${cleanFamily}"`);
       if (loadedList.length > 0) {
-        loadedCustomFontIds.add(record.id);
         return true;
       }
+      style.remove();
     } catch {
       // ignore
     }
+  }
+
+  return false;
+}
+
+export async function loadCustomFontFace(record: CustomFontRecord): Promise<boolean> {
+  if (typeof window === 'undefined' || typeof FontFace === 'undefined') return false;
+  if (loadedCustomFontIds.has(record.id)) return true;
+
+  const buf = toArrayBufferCopy(record.data as ArrayBuffer | ArrayBufferView);
+  const cleanFamily = sanitizeCssFamily(record.family);
+  const { mime, formatHint } = getFontMimeAndHint(record.format);
+
+  // Fast path: native browser FontFace / @font-face
+  if (await tryLoadNativeFontFace(record.id, cleanFamily, buf, mime, formatHint)) {
+    loadedCustomFontIds.add(record.id);
+    return true;
+  }
+
+  // Unpack TrueType Collections (.ttc) into standalone SFNT face 0 if applicable
+  let candidateBuf = buf;
+  if (buf.byteLength >= 16) {
+    const view = new DataView(buf);
+    if (view.getUint32(0, false) === 0x74746366) {
+      const unpacked = extractFirstFontFromTtc(buf);
+      if (unpacked) {
+        candidateBuf = unpacked;
+        if (await tryLoadNativeFontFace(record.id, cleanFamily, unpacked, 'font/ttf', 'truetype')) {
+          record.data = unpacked;
+          record.format = 'ttf';
+          loadedCustomFontIds.add(record.id);
+          return true;
+        }
+      }
+    }
+  }
+
+  // Repair legacy / retro SFNT font tables (e.g. 8bit operator JVE.ttf) with opentype.js
+  const parsed = tryParseAndRepairFont(candidateBuf, cleanFamily);
+  if (parsed) {
+    if (parsed.repairedBuffer) {
+      if (
+        await tryLoadNativeFontFace(
+          record.id,
+          cleanFamily,
+          parsed.repairedBuffer,
+          'font/ttf',
+          'truetype'
+        )
+      ) {
+        record.data = parsed.repairedBuffer;
+        record.format = 'ttf';
+        loadedCustomFontIds.add(record.id);
+        return true;
+      }
+    }
+
+    // Universal vector path fallback: renders glyph outlines directly in Canvas2D even if browser OTS rejects the binary
+    const key = cleanFamily.toLowerCase();
+    fallbackOpentypeFonts.set(key, parsed.font);
+    fallbackIdToFamily.set(record.id, key);
+    loadedCustomFontIds.add(record.id);
+    return true;
   }
 
   return false;
@@ -362,7 +529,7 @@ export async function readFontFileToRecord(
   else if (magic === 0x00010000 || magic === 0x74727565 || magic === 0x74797031) ext = ext || 'ttf';
   else if (magic === 0x74746366) ext = 'ttc'; // 'ttcf'
 
-  const validExts = new Set(['ttf', 'otf', 'woff', 'woff2', 'ttc']);
+  const validExts = new Set(['ttf', 'otf', 'woff', 'woff2', 'ttc', 'dfont']);
   const validMagics = new Set([
     0x00010000, // TrueType SFNT
     0x4f54544f, // OpenType CFF ('OTTO')
@@ -373,16 +540,36 @@ export async function readFontFileToRecord(
     0x74746366, // TrueType Collection ('ttcf')
   ]);
 
+  let preParsedFont: opentype.Font | null = null;
   if (!validMagics.has(magic) && !validExts.has(ext)) {
-    throw new Error(`"${file.name}" is not a supported font file (.ttf, .otf, .woff, .woff2).`);
+    try {
+      preParsedFont = opentype.parse(data, { lowMemory: false });
+      ext = ext || 'ttf';
+    } catch {
+      throw new Error(`"${file.name}" is not a recognizable font file (.ttf, .otf, .woff, .woff2, .ttc).`);
+    }
   }
 
-  const baseRaw = file.name
+  let baseRaw = file.name
     .replace(/\.[^/.]+$/, '')
     .replace(/_/g, ' ')
     .replace(/["'\\;{}<>]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
+
+  // If Android MediaStore provided an opaque numeric ID filename, read the internal font family name
+  if (!baseRaw || /^\d+$/.test(baseRaw)) {
+    try {
+      const f = preParsedFont || opentype.parse(data, { lowMemory: false });
+      const internal = f.getEnglishName?.('fontFamily') || f.names?.fontFamily?.en;
+      if (internal && internal.trim()) {
+        baseRaw = sanitizeCssFamily(internal);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   const baseName = baseRaw || 'Custom Font';
 
   const existingSet = new Set(existingFamilies.map((f) => f.toLowerCase()));
@@ -405,10 +592,7 @@ export async function readFontFileToRecord(
   const ok = await loadCustomFontFace(record);
   if (!ok) {
     unloadCustomFontFace(record.id);
-    if (magic === 0x74746366) {
-      throw new Error(`"${file.name}" is a TrueType Collection (.ttc). Please use an individual .ttf, .otf, .woff, or .woff2 font file.`);
-    }
-    throw new Error(`Could not load "${file.name}". Supported formats: .ttf, .otf, .woff, .woff2.`);
+    throw new Error(`Could not parse "${file.name}". Supported formats: .ttf, .otf, .woff, .woff2, .ttc.`);
   }
   return record;
 }
